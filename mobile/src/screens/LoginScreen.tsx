@@ -1,157 +1,109 @@
 import React, { useState } from 'react';
-import { 
-  View, 
-  Text, 
-  TextInput, 
-  TouchableOpacity, 
-  StyleSheet, 
-  KeyboardAvoidingView, 
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  KeyboardAvoidingView,
   Platform,
   StatusBar,
   Alert,
-  ActivityIndicator
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-
-// Importe o serviço do Supabase
-import { supabase } from '../services/supabase'; 
+import { supabase } from '../services/supabase';
+import { ritmaTheme } from '../theme/ritmaTheme';
 
 export default function LoginScreen({ navigation }: any) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [userType, setUserType] = useState<'student' | 'trainer'>('student');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async () => {
-    // 1. Validação Básica
-    if (email === '' || password === '') {
-      Alert.alert("Campos Vazios", "Por favor, digite seu e-mail e senha.");
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanEmail || !password) {
+      Alert.alert('Campos Vazios', 'Por favor, digite seu e-mail e senha.');
       return;
     }
 
     setLoading(true);
 
     try {
-      // 2. Tenta Logar no Supabase
       const { data, error } = await supabase.auth.signInWithPassword({
-        email: email,
-        password: password,
+        email: cleanEmail,
+        password,
       });
 
-      if (error) {
+      if (error || !data.user) {
         setLoading(false);
-        Alert.alert("Erro no Login", "E-mail ou senha incorretos.");
+        Alert.alert('Erro no Login', 'E-mail ou senha incorretos.');
         return;
       }
 
-      // 3. Se logou, verifica o Perfil (Role) no Banco de Dados
-      if (data.user) {
-        const { data: profile, error: profileError } = await supabase
-          .from('profiles')
-          .select('role')
-          .eq('id', data.user.id)
-          .single();
+      const { error: profileError } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('id', data.user.id)
+        .single();
 
-        if (profileError) {
-          setLoading(false);
-          Alert.alert("Erro de Perfil", "Usuário encontrado, mas sem perfil definido.");
-          return;
-        }
-
-        const realRole = profile.role || 'student'; // Se não tiver role, assume aluno
-
-        // 4. Verifica se ele escolheu o botão certo no topo
-        if (userType !== realRole) {
-          setLoading(false);
-          Alert.alert(
-            "Acesso Incorreto", 
-            `Este login pertence a um ${realRole === 'trainer' ? 'TREINADOR' : 'ALUNO'}. Troque a opção no topo!`
-          );
-          await supabase.auth.signOut(); // Desloga por segurança
-          return;
-        }
-
-        // 5. Redireciona para a tela certa
+      if (profileError) {
         setLoading(false);
-        if (realRole === 'trainer') {
-          navigation.replace('TrainerTabs');
-        } else {
-          navigation.replace('MainTabs');
-        }
+        Alert.alert(
+          'Perfil não encontrado',
+          'Sua conta foi autenticada, mas o perfil ainda não foi inicializado.'
+        );
+        return;
       }
 
+      setLoading(false);
+      navigation.replace('MainTabs');
     } catch (e) {
       setLoading(false);
-      Alert.alert("Erro Fatal", "Ocorreu um erro inesperado. Tente novamente.");
+      Alert.alert('Erro Inesperado', 'Não foi possível conectar ao servidor. Tente novamente.');
       console.error(e);
     }
   };
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#000" />
-      
-      <KeyboardAvoidingView 
+      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+
+      <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.keyboardView}
       >
         <View style={styles.content}>
-          
-          {/* 1. LOGO IRONPRO */}
+          {/* 1. IDENTIDADE RITMA. */}
           <View style={styles.logoArea}>
             <View style={styles.logoBox}>
-               <View style={styles.logoIconRow}>
-                  <Ionicons name="barbell" size={40} color="#fff" style={styles.iconBack} />
-                  <Ionicons name="flash" size={28} color="#3b82f6" style={styles.iconFront} />
-               </View>
+              <Ionicons name="flash" size={32} color={ritmaTheme.colors.lime} />
             </View>
-            <Text style={styles.appName}>IRON<Text style={styles.brandSuffix}>PRO</Text></Text>
+            <Text style={styles.appName}>ritma.</Text>
+            <Text style={styles.tagline}>Treino e alimentação no seu ritmo.</Text>
           </View>
 
-          {/* 2. SELETOR DE PERFIL (TOGGLE) */}
-          <View style={styles.toggleContainer}>
-            <TouchableOpacity 
-              style={[styles.toggleButton, userType === 'student' && styles.toggleActive]}
-              onPress={() => setUserType('student')}
-              activeOpacity={0.9}
-            >
-              <Ionicons 
-                name="person" 
-                size={16} 
-                color={userType === 'student' ? '#fff' : '#71717a'} 
-              />
-              <Text style={[styles.toggleText, userType === 'student' && styles.textActive]}>SOU ALUNO</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity 
-              style={[styles.toggleButton, userType === 'trainer' && styles.toggleActive]}
-              onPress={() => setUserType('trainer')}
-              activeOpacity={0.9}
-            >
-              <Ionicons 
-                name="fitness" 
-                size={16} 
-                color={userType === 'trainer' ? '#fff' : '#71717a'} 
-              />
-              <Text style={[styles.toggleText, userType === 'trainer' && styles.textActive]}>SOU PERSONAL</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* 3. FORMULÁRIO */}
+          {/* 2. FORMULÁRIO */}
           <View style={styles.form}>
             <View style={styles.inputGroup}>
-              <Text style={styles.label}>
-                {userType === 'student' ? 'E-mail do Aluno' : 'E-mail Corporativo'}
-              </Text>
+              <Text style={styles.label}>E-mail</Text>
               <View style={styles.inputWrapper}>
-                <Ionicons name="mail-outline" size={20} color="#52525b" style={styles.inputIcon} />
-                <TextInput 
+                <Ionicons
+                  name="mail-outline"
+                  size={20}
+                  color={ritmaTheme.colors.textMuted}
+                  style={styles.inputIcon}
+                />
+                <TextInput
                   style={styles.input}
-                  placeholder={userType === 'student' ? "ex: aluno@ironpro.com" : "ex: admin@ironpro.com"}
-                  placeholderTextColor="#52525b"
+                  placeholder="seuemail@exemplo.com"
+                  placeholderTextColor={ritmaTheme.colors.textMuted}
                   keyboardType="email-address"
                   autoCapitalize="none"
+                  autoCorrect={false}
                   value={email}
                   onChangeText={setEmail}
                 />
@@ -161,57 +113,65 @@ export default function LoginScreen({ navigation }: any) {
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Senha</Text>
               <View style={styles.inputWrapper}>
-                <Ionicons name="lock-closed-outline" size={20} color="#52525b" style={styles.inputIcon} />
-                <TextInput 
+                <Ionicons
+                  name="lock-closed-outline"
+                  size={20}
+                  color={ritmaTheme.colors.textMuted}
+                  style={styles.inputIcon}
+                />
+                <TextInput
                   style={styles.input}
                   placeholder="••••••"
-                  placeholderTextColor="#52525b"
-                  secureTextEntry
+                  placeholderTextColor={ritmaTheme.colors.textMuted}
+                  secureTextEntry={!showPassword}
                   value={password}
                   onChangeText={setPassword}
                 />
+                <TouchableOpacity
+                  onPress={() => setShowPassword(prev => !prev)}
+                  style={styles.eyeButton}
+                >
+                  <Ionicons
+                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                    size={20}
+                    color={ritmaTheme.colors.textSecondary}
+                  />
+                </TouchableOpacity>
               </View>
             </View>
 
-            {/* BOTÃO DE AÇÃO COM LOADING */}
-            <TouchableOpacity 
-              style={[
-                styles.loginButton, 
-                userType === 'trainer' && styles.loginButtonTrainer, 
-                loading && styles.loginButtonDisabled
-              ]}
+            {/* BOTÃO PRIMÁRIO VERDE-LIMA */}
+            <TouchableOpacity
+              style={[styles.loginButton, loading && styles.loginButtonDisabled]}
               onPress={handleLogin}
-              activeOpacity={0.8}
+              activeOpacity={0.85}
               disabled={loading}
             >
               {loading ? (
-                <ActivityIndicator color="#fff" />
+                <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
               ) : (
                 <>
-                  <Text style={styles.loginButtonText}>
-                    {userType === 'student' ? 'ACESSAR TREINOS' : 'ACESSAR PAINEL'}
-                  </Text>
-                  <Ionicons name="arrow-forward" size={20} color="#fff" />
+                  <Text style={styles.loginButtonText}>Entrar no treino</Text>
+                  <Ionicons name="arrow-forward" size={20} color={ritmaTheme.colors.textOnLime} />
                 </>
               )}
             </TouchableOpacity>
 
-            {/* LINKS SECUNDÁRIOS */}
             <TouchableOpacity style={styles.forgotButton}>
               <Text style={styles.forgotText}>Esqueci minha senha</Text>
             </TouchableOpacity>
 
-            {/* LINK PARA CADASTRO (SIGN UP) */}
+            {/* LINK PARA CADASTRO */}
             <View style={styles.divider}>
-              <TouchableOpacity onPress={() => navigation.navigate('SignUp')} style={{padding: 10}}>
+              <TouchableOpacity
+                onPress={() => navigation.navigate('SignUp')}
+                style={styles.signUpTouchable}
+              >
                 <Text style={styles.helperText}>
-                  {userType === 'student' 
-                    ? 'Ainda não tem conta? Toque aqui para criar.' 
-                    : 'Quer ser um Treinador IRONPRO? Cadastre-se aqui.'}
+                  Ainda não tem conta? <Text style={styles.helperTextBold}>Crie agora</Text>
                 </Text>
               </TouchableOpacity>
             </View>
-
           </View>
         </View>
       </KeyboardAvoidingView>
@@ -220,85 +180,131 @@ export default function LoginScreen({ navigation }: any) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000000' },
-  keyboardView: { flex: 1, justifyContent: 'center' },
-  content: { padding: 24, width: '100%' },
-  
-  // LOGO
-  logoArea: { alignItems: 'center', marginBottom: 30 },
-  logoBox: {
-    width: 70, height: 70, borderRadius: 14, backgroundColor: '#09090b',
-    borderWidth: 1.5, borderColor: '#3b82f6', justifyContent: 'center', alignItems: 'center',
-    marginBottom: 10, shadowColor: '#3b82f6', shadowOpacity: 0.4, elevation: 8
-  },
-  logoIconRow: { position: 'relative', width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
-  iconBack: { transform: [{ rotate: '-45deg' }], opacity: 0.9 },
-  iconFront: { position: 'absolute', bottom: 0, right: 0 },
-  appName: { fontSize: 32, fontWeight: '900', color: '#fff', fontStyle: 'italic', letterSpacing: 1 },
-  brandSuffix: { color: '#3b82f6' },
-
-  // TOGGLE
-  toggleContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#18181b',
-    borderRadius: 12,
-    padding: 4,
-    marginBottom: 30,
-    borderWidth: 1,
-    borderColor: '#27272a'
-  },
-  toggleButton: {
+  container: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.background,
+  },
+  keyboardView: {
+    flex: 1,
     justifyContent: 'center',
-    paddingVertical: 12,
-    borderRadius: 8,
-    gap: 8,
   },
-  toggleActive: {
-    backgroundColor: '#27272a',
-    borderWidth: 1,
-    borderColor: '#3f3f46'
+  content: {
+    padding: ritmaTheme.spacing.xl,
+    width: '100%',
   },
-  toggleText: {
-    color: '#71717a',
-    fontWeight: 'bold',
-    fontSize: 12,
+
+  // LOGO
+  logoArea: {
+    alignItems: 'center',
+    marginBottom: 36,
   },
-  textActive: {
-    color: '#fff',
+  logoBox: {
+    width: 68,
+    height: 68,
+    borderRadius: 20,
+    backgroundColor: ritmaTheme.colors.forest,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 14,
+    ...ritmaTheme.shadows.forestHero,
+  },
+  appName: {
+    fontSize: 34,
+    fontWeight: '900',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -1,
+  },
+  tagline: {
+    color: ritmaTheme.colors.textSecondary,
+    fontSize: 14,
+    marginTop: 4,
   },
 
   // FORM
-  form: { width: '100%' },
-  inputGroup: { marginBottom: 20 },
-  label: { color: '#e4e4e7', fontSize: 14, fontWeight: '600', marginBottom: 8, marginLeft: 4 },
+  form: {
+    width: '100%',
+  },
+  inputGroup: {
+    marginBottom: 18,
+  },
+  label: {
+    color: ritmaTheme.colors.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 8,
+    marginLeft: 2,
+  },
   inputWrapper: {
-    flexDirection: 'row', alignItems: 'center', backgroundColor: '#18181b',
-    borderRadius: 12, borderWidth: 1, borderColor: '#27272a',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.md,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
   },
-  inputIcon: { marginLeft: 16, marginRight: 8 },
-  input: { flex: 1, color: '#fff', paddingVertical: 16, paddingRight: 16, fontSize: 16 },
-  
+  inputIcon: {
+    marginLeft: 16,
+    marginRight: 10,
+  },
+  input: {
+    flex: 1,
+    color: ritmaTheme.colors.textPrimary,
+    paddingVertical: 15,
+    paddingRight: 12,
+    fontSize: 15,
+  },
+  eyeButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+
   loginButton: {
-    backgroundColor: '#3b82f6', // Azul (Aluno)
-    flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
-    paddingVertical: 18, borderRadius: 12, marginTop: 10,
-    shadowColor: '#3b82f6', shadowOpacity: 0.3, elevation: 6,
-  },
-  loginButtonTrainer: {
-    backgroundColor: '#4f46e5', // Roxo (Trainer)
-    shadowColor: '#4f46e5',
+    backgroundColor: ritmaTheme.colors.lime,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 16,
+    borderRadius: ritmaTheme.radius.md,
+    marginTop: 8,
+    gap: 8,
   },
   loginButtonDisabled: {
     opacity: 0.7,
   },
-  loginButtonText: { color: '#fff', fontSize: 16, fontWeight: 'bold', marginRight: 8, letterSpacing: 0.5 },
-  
-  forgotButton: { marginTop: 20, alignItems: 'center' },
-  forgotText: { color: '#a1a1aa', fontSize: 14 },
-  
-  divider: { marginTop: 30, alignItems: 'center', borderTopWidth: 1, borderTopColor: '#27272a', paddingTop: 20 },
-  helperText: { color: '#3b82f6', fontSize: 14, fontWeight: '600', textAlign: 'center' }, // Link destacado
+  loginButtonText: {
+    color: ritmaTheme.colors.textOnLime,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+
+  forgotButton: {
+    marginTop: 18,
+    alignItems: 'center',
+  },
+  forgotText: {
+    color: ritmaTheme.colors.textSecondary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+
+  divider: {
+    marginTop: 28,
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: ritmaTheme.colors.border,
+    paddingTop: 20,
+  },
+  signUpTouchable: {
+    padding: 8,
+  },
+  helperText: {
+    color: ritmaTheme.colors.textSecondary,
+    fontSize: 14,
+    textAlign: 'center',
+  },
+  helperTextBold: {
+    color: ritmaTheme.colors.forest,
+    fontWeight: '800',
+  },
 });

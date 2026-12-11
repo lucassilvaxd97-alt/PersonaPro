@@ -1,282 +1,712 @@
-import React, { useState, useCallback } from 'react';
-import { 
-  View, 
-  Text, 
-  StyleSheet, 
-  ScrollView, 
-  TouchableOpacity, 
-  StatusBar, 
-  Image,
-  ActivityIndicator
+import React, { useState, useCallback, useMemo } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  StatusBar,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
-import { supabase } from '../services/supabase';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { supabase } from '../services/supabase';
+import { ritmaTheme } from '../theme/ritmaTheme';
+
+interface WeekDayItem {
+  key: string;
+  weekLabel: string;
+  dayNumber: string;
+  isToday: boolean;
+}
+
+const WEEK_LABELS = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+const MONTH_LABELS = [
+  'JANEIRO',
+  'FEVEREIRO',
+  'MARÇO',
+  'ABRIL',
+  'MAIO',
+  'JUNHO',
+  'JULHO',
+  'AGOSTO',
+  'SETEMBRO',
+  'OUTUBRO',
+  'NOVEMBRO',
+  'DEZEMBRO',
+];
 
 export default function HomeScreen() {
   const navigation = useNavigation<any>();
   const [loading, setLoading] = useState(true);
-  const [msgVisivel, setMsgVisivel] = useState(true);
+  const [selectedDayKey, setSelectedDayKey] = useState<string>('');
 
-  // --- ESTADOS REAIS DO BANCO DE DADOS ---
-  const [userData, setUserData] = useState({
-    nome: "Atleta",
-    foto: "https://github.com/shadcn.png",
-    streak: 0, 
-    msgProfessor: "Mantenha o foco! O Protocolo Caverna não perdoa falhas. 🦍",
-    pesoAtual: "-- kg",
-    pesoMeta: "-- kg"
+  const [userName, setUserName] = useState('Atleta');
+  const [todayWorkout, setTodayWorkout] = useState<{
+    id: string | null;
+    title: string;
+    subtitle: string;
+    estimatedMinutes: number;
+    exercisesCount: number;
+    generatedByAi: boolean;
+    completedToday: boolean;
+  }>({
+    id: null,
+    title: 'Nenhum treino ativo',
+    subtitle: 'Peça ao Personal IA para montar sua ficha',
+    estimatedMinutes: 45,
+    exercisesCount: 0,
+    generatedByAi: false,
+    completedToday: false,
   });
 
-  const [resumoDia, setResumoDia] = useState({
-    treinoNome: "Buscando ficha...",
-    treinoFeito: false,
-    caloriasConsumidas: 0,
-    caloriasMeta: 2500,
-    aguaTomada: 0, 
-    aguaMeta: 10   
+  const [nutritionSummary, setNutritionSummary] = useState({
+    mealsDone: 0,
+    mealsTotal: 4,
+    waterMl: 0,
+    waterTargetMl: 2000,
   });
 
-  // --- BUSCAR DADOS NO BACKEND ---
+  // Gera os 7 dias da semana atual (Segunda a Domingo)
+  const { formattedDateHeader, weekDays, todayKey } = useMemo(() => {
+    const now = new Date();
+    const dayOfWeek = now.getDay(); // 0 = Dom, 1 = Seg...
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+
+    const monday = new Date(now);
+    monday.setDate(now.getDate() + diffToMonday);
+
+    const todayStr = now.toISOString().split('T')[0];
+    const header = `${WEEK_LABELS[dayOfWeek] === 'SÁB' ? 'SÁBADO' : WEEK_LABELS[dayOfWeek] === 'DOM' ? 'DOMINGO' : `${WEEK_LABELS[dayOfWeek]}-FEIRA`}, ${now.getDate()} DE ${MONTH_LABELS[now.getMonth()]}`;
+
+    const days: WeekDayItem[] = Array.from({ length: 7 }).map((_, idx) => {
+      const d = new Date(monday);
+      d.setDate(monday.getDate() + idx);
+      const key = d.toISOString().split('T')[0];
+      return {
+        key,
+        weekLabel: WEEK_LABELS[d.getDay()],
+        dayNumber: String(d.getDate()).padStart(2, '0'),
+        isToday: key === todayStr,
+      };
+    });
+
+    return { formattedDateHeader: header, weekDays: days, todayKey: todayStr };
+  }, []);
+
   const fetchHomeData = async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) return;
 
-      // 1. Puxa o perfil do aluno
+      // 1. Perfil do aluno
       const { data: profile } = await supabase
         .from('profiles')
-        .select('full_name, avatar_url')
+        .select('full_name')
         .eq('id', user.id)
         .single();
 
-      // 2. Descobre qual ficha o treinador passou para ele
-      const { data: linkData } = await supabase
-        .from('student_trainer')
-        .select('plan_name')
-        .eq('student_id', user.id)
-        .single();
+      if (profile?.full_name) {
+        setUserName(profile.full_name.split(' ')[0]);
+      }
 
-      // 3. Verifica se ele já enviou XP hoje (Status do Card)
-      const today = new Date().toISOString().split('T')[0];
-      const { data: logs } = await supabase
-        .from('xp_logs')
+      // 2. Treino ativo mais recente
+      const { data: workouts } = await supabase
+        .from('workouts')
+        .select('id, title, focus_muscle, estimated_minutes, generated_by_ai')
+        .eq('user_id', user.id)
+        .eq('is_active', true)
+        .order('order_index', { ascending: true })
+        .limit(1);
+
+      const activeWorkout = workouts?.[0];
+
+      // 3. Verifica se já concluiu treino hoje
+      const { data: todayLogs } = await supabase
+        .from('workout_logs')
         .select('id')
-        .eq('student_id', user.id)
-        .gte('created_at', `${today}T00:00:00Z`);
+        .eq('user_id', user.id)
+        .gte('completed_at', `${todayKey}T00:00:00Z`);
 
-      const hasTrainedToday = logs && logs.length > 0;
+      const completedToday = Boolean(todayLogs && todayLogs.length > 0);
 
-      // Atualiza os estados
-      setUserData(prev => ({
-        ...prev,
-        nome: profile?.full_name?.split(' ')[0] || "Atleta",
-        foto: profile?.avatar_url || "https://github.com/shadcn.png"
-      }));
+      if (activeWorkout) {
+        const { count } = await supabase
+          .from('workout_exercises')
+          .select('*', { count: 'exact', head: true })
+          .eq('workout_id', activeWorkout.id);
 
-      setResumoDia(prev => ({
-        ...prev,
-        treinoNome: linkData?.plan_name || "Nenhum treino vinculado",
-        treinoFeito: hasTrainedToday
-      }));
+        setTodayWorkout({
+          id: activeWorkout.id,
+          title: activeWorkout.title,
+          subtitle: activeWorkout.focus_muscle || 'Treino A',
+          estimatedMinutes: activeWorkout.estimated_minutes || 45,
+          exercisesCount: count || 0,
+          generatedByAi: activeWorkout.generated_by_ai,
+          completedToday,
+        });
+      } else {
+        setTodayWorkout({
+          id: null,
+          title: 'Montar primeiro treino',
+          subtitle: 'Gere sua ficha personalizada com IA',
+          estimatedMinutes: 45,
+          exercisesCount: 0,
+          generatedByAi: false,
+          completedToday,
+        });
+      }
 
+      // 4. Meta de água e total de refeições da dieta ativa
+      const { data: activeDiet } = await supabase
+        .from('diets')
+        .select('id, water_ml_target')
+        .eq('user_id', user.id)
+        .eq('is_active', true)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (activeDiet) {
+        const { count: mealsCount } = await supabase
+          .from('diet_meals')
+          .select('*', { count: 'exact', head: true })
+          .eq('diet_id', activeDiet.id);
+
+        setNutritionSummary(prev => ({
+          ...prev,
+          mealsTotal: mealsCount && mealsCount > 0 ? mealsCount : 4,
+          waterTargetMl: activeDiet.water_ml_target || 2000,
+        }));
+      }
     } catch (error) {
-      console.log("Erro ao carregar a Home:", error);
+      console.log('Erro ao carregar dados da tela Hoje:', error);
     } finally {
       setLoading(false);
     }
   };
 
-  useFocusEffect(useCallback(() => { fetchHomeData(); }, []));
+  useFocusEffect(
+    useCallback(() => {
+      if (!selectedDayKey) setSelectedDayKey(todayKey);
+      fetchHomeData();
+    }, [todayKey])
+  );
 
-  // --- NAVEGAÇÃO ---
- const irParaTreino = () => navigation.navigate('MainTabs', { screen: 'Treino' }); 
-  const irParaDieta = () => navigation.navigate('Dieta');
-  const irParaEvolucao = () => navigation.navigate('Evolução'); 
+  const handleAddWater = () => {
+    setNutritionSummary(prev => ({
+      ...prev,
+      waterMl: Math.min(prev.waterMl + 250, prev.waterTargetMl + 1000),
+    }));
+  };
 
-  // Cálculo de Progresso Visual
-  const progressoCalorias = Math.min(resumoDia.caloriasConsumidas / resumoDia.caloriasMeta, 1);
-  const progressoAgua = Math.min(resumoDia.aguaTomada / resumoDia.aguaMeta, 1);
+  const handleHeroAction = () => {
+    if (todayWorkout.id) {
+      navigation.navigate('Treino');
+    } else {
+      navigation.navigate('IA');
+    }
+  };
+
+  const mealsProgress = Math.min(
+    nutritionSummary.mealsDone / Math.max(nutritionSummary.mealsTotal, 1),
+    1
+  );
+  const waterProgress = Math.min(
+    nutritionSummary.waterMl / Math.max(nutritionSummary.waterTargetMl, 1),
+    1
+  );
 
   if (loading) {
     return (
-      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-        <ActivityIndicator size="large" color="#3b82f6" />
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color={ritmaTheme.colors.forest} />
       </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#000" />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
 
-      {/* HEADER */}
-      <View style={styles.header}>
-        <View style={styles.profileRow}>
-          <Image source={{ uri: userData.foto }} style={styles.profileImage} />
-          <View>
-            <Text style={styles.greeting}>Fala, {userData.nome}! 🦖</Text>
-            <Text style={styles.subtitle}>Bora esmagar hoje?</Text>
+      {/* TOP BAR EDITORIAL: LOGO RITMA. + BOTÃO DE PERFIL */}
+      <View style={styles.topBar}>
+        <View style={styles.brandRow}>
+          <View style={styles.brandMark}>
+            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
           </View>
+          <Text style={styles.brandText}>ritma.</Text>
         </View>
-        <TouchableOpacity style={styles.notifButton}>
-          <Ionicons name="notifications-outline" size={24} color="#fff" />
-          <View style={styles.notifBadge} /> 
+
+        <TouchableOpacity
+          style={styles.profileButton}
+          onPress={() => navigation.navigate('Perfil')}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-
-        {/* 1. MENSAGEM DO PROFESSOR */}
-        {userData.msgProfessor && msgVisivel && (
-          <View style={styles.alertCard}>
-            <View style={{flexDirection: 'row', alignItems: 'center', flex: 1}}>
-              <Ionicons name="megaphone" size={24} color="#f59e0b" style={{marginRight: 10}} />
-              <Text style={styles.alertText}>{userData.msgProfessor}</Text>
-            </View>
-            <TouchableOpacity onPress={() => setMsgVisivel(false)}>
-              <Ionicons name="close" size={20} color="#71717a" />
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* 2. OFENSIVA (STREAK) */}
-        <View style={styles.streakContainer}>
-          <View style={{flexDirection: 'row', alignItems: 'center'}}>
-            <Ionicons name="flame" size={20} color="#ef4444" />
-            <Text style={styles.streakText}> {userData.streak} Dias de Foco Seguidos!</Text>
-          </View>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* SAUDAÇÃO */}
+        <View style={styles.greetingSection}>
+          <Text style={styles.dateOverline}>{formattedDateHeader}</Text>
+          <Text style={styles.greetingTitle}>Olá, {userName}.</Text>
+          <Text style={styles.greetingSubtitle}>Seu plano de hoje, num só lugar.</Text>
         </View>
 
-        {/* 3. HERO CARD: TREINO DO DIA (LINCADO COM BANCO) */}
-        <Text style={styles.sectionTitle}>{resumoDia.treinoFeito ? "Missão Cumprida 🏆" : "Treino de Hoje"}</Text>
-        <TouchableOpacity style={styles.heroCard} activeOpacity={0.9} onPress={irParaTreino}>
-          <LinearGradient
-            colors={resumoDia.treinoFeito ? ['#064e3b', '#065f46'] : ['#1e3a8a', '#172554']}
-            start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-            style={styles.heroGradient}
-          >
-            <View style={styles.heroHeader}>
-              <View style={[styles.tagTreino, resumoDia.treinoFeito && {backgroundColor: '#10b981'}]}>
-                <Text style={styles.tagText}>{resumoDia.treinoFeito ? 'DESCANSO ATIVO' : 'FICHA ATUAL'}</Text>
-              </View>
-              <View style={styles.timeTag}>
-                <Ionicons name={resumoDia.treinoFeito ? "battery-charging-outline" : "barbell-outline"} size={14} color="#bfdbfe" />
-                <Text style={styles.timeText}>O Protocolo</Text>
-              </View>
-            </View>
-
-            {/* SE O TREINO ESTIVER FEITO, MUDA O TÍTULO PARA O PRÓXIMO PASSO */}
-            <Text style={styles.heroTitle} numberOfLines={1}>
-              {resumoDia.treinoFeito ? "Próximo Treino Amanhã" : resumoDia.treinoNome}
-            </Text>
-            
-            <View style={styles.heroFooter}>
-              <Text style={[styles.heroStatus, resumoDia.treinoFeito && {color: '#6ee7b7'}]}>
-                {resumoDia.treinoFeito ? "Músculo em construção... ⏳" : "Toque para Iniciar ▶"}
-              </Text>
-              {!resumoDia.treinoFeito && (
-                <Ionicons name="arrow-forward-circle" size={32} color="#fff" />
-              )}
-            </View>
-          </LinearGradient>
-        </TouchableOpacity>
-
-        {/* 4. WIDGETS: DIETA E ÁGUA */}
-        <View style={styles.widgetsRow}>
-          <TouchableOpacity style={styles.widgetCard} onPress={irParaDieta}>
-            <View style={styles.widgetHeader}>
-              <Ionicons name="nutrition" size={20} color="#10b981" />
-              <Text style={styles.widgetTitle}>Dieta</Text>
-            </View>
-            <Text style={styles.widgetValue}>{resumoDia.caloriasMeta - resumoDia.caloriasConsumidas}</Text>
-            <Text style={styles.widgetLabel}>kcal restantes</Text>
-            <View style={styles.miniProgressBg}>
-              <View style={[styles.miniProgressFill, {width: `${progressoCalorias * 100}%`, backgroundColor: '#10b981'}]} />
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.widgetCard} onPress={irParaDieta}>
-            <View style={styles.widgetHeader}>
-              <Ionicons name="water" size={20} color="#3b82f6" />
-              <Text style={styles.widgetTitle}>Água</Text>
-            </View>
-            <Text style={styles.widgetValue}>{resumoDia.aguaTomada}/{resumoDia.aguaMeta}</Text>
-            <Text style={styles.widgetLabel}>copos hoje</Text>
-            <View style={styles.miniProgressBg}>
-              <View style={[styles.miniProgressFill, {width: `${progressoAgua * 100}%`, backgroundColor: '#3b82f6'}]} />
-            </View>
-          </TouchableOpacity>
-        </View>
-
-        {/* 5. CARD DE EVOLUÇÃO */}
-        <Text style={styles.sectionTitle}>Meu Progresso</Text>
-        <TouchableOpacity style={styles.evoCard} activeOpacity={0.9} onPress={irParaEvolucao}>
-          <LinearGradient
-            colors={['#4c1d95', '#581c87']} 
-            start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-            style={styles.evoGradient}
-          >
-            <View style={styles.evoContent}>
-              <View style={styles.evoIconBg}>
-                <Ionicons name="body" size={24} color="#d8b4fe" />
-              </View>
-              <View>
-                <Text style={styles.evoTitle}>Comparativo Físico</Text>
-                <Text style={styles.evoSubtitle}>
-                  Atual: <Text style={{color:'#fff'}}>{userData.pesoAtual}</Text> • Meta: <Text style={{color:'#fff'}}>{userData.pesoMeta}</Text>
+        {/* CALENDÁRIO SEMANAL */}
+        <View style={styles.weekRow}>
+          {weekDays.map(item => {
+            const isSelected = (selectedDayKey || todayKey) === item.key;
+            return (
+              <TouchableOpacity
+                key={item.key}
+                style={[styles.dayPill, isSelected && styles.dayPillActive]}
+                onPress={() => setSelectedDayKey(item.key)}
+                activeOpacity={0.85}
+              >
+                <Text style={[styles.dayWeekText, isSelected && styles.dayTextActive]}>
+                  {item.weekLabel}
                 </Text>
+                <Text style={[styles.dayNumberText, isSelected && styles.dayTextActive]}>
+                  {item.dayNumber}
+                </Text>
+                {item.isToday && (
+                  <View
+                    style={[
+                      styles.todayDot,
+                      isSelected ? styles.todayDotActive : styles.todayDotInactive,
+                    ]}
+                  />
+                )}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* HERO CARD VERDE-FLORESTA: TREINO DE HOJE */}
+        <View style={styles.heroCard}>
+          <View style={styles.heroTopRow}>
+            <Text style={styles.heroOverline}>
+              {todayWorkout.completedToday ? '01 / CONCLUÍDO HOJE' : '01 / TREINO DE HOJE'}
+            </Text>
+            {todayWorkout.generatedByAi && (
+              <View style={styles.aiBadge}>
+                <Text style={styles.aiBadgeText}>PLANO IA</Text>
               </View>
+            )}
+          </View>
+
+          <Text style={styles.heroTitle} numberOfLines={2}>
+            {todayWorkout.title}
+          </Text>
+
+          <Text style={styles.heroMeta}>
+            {todayWorkout.id
+              ? `${todayWorkout.subtitle} • ${todayWorkout.estimatedMinutes} min • ${todayWorkout.exercisesCount} exercícios`
+              : todayWorkout.subtitle}
+          </Text>
+
+          <TouchableOpacity
+            style={styles.heroCtaButton}
+            onPress={handleHeroAction}
+            activeOpacity={0.9}
+          >
+            <Text style={styles.heroCtaText}>
+              {todayWorkout.completedToday
+                ? 'Ver treino concluído'
+                : todayWorkout.id
+                  ? 'Começar treino'
+                  : 'Gerar treino com IA'}
+            </Text>
+            <Ionicons name="arrow-forward" size={18} color={ritmaTheme.colors.textOnLime} />
+          </TouchableOpacity>
+        </View>
+
+        {/* SEÇÃO: SEU ACOMPANHAMENTO */}
+        <Text style={styles.sectionTitle}>Seu acompanhamento</Text>
+
+        <View style={styles.widgetsRow}>
+          {/* CARD REFEIÇÕES */}
+          <TouchableOpacity
+            style={styles.metricCard}
+            onPress={() => navigation.navigate('Nutrição')}
+            activeOpacity={0.85}
+          >
+            <View style={styles.metricTopRow}>
+              <View style={styles.metricIconBox}>
+                <Ionicons
+                  name="restaurant-outline"
+                  size={18}
+                  color={ritmaTheme.colors.textPrimary}
+                />
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={ritmaTheme.colors.textMuted}
+              />
             </View>
-            <Ionicons name="chevron-forward" size={24} color="#d8b4fe" />
-          </LinearGradient>
+
+            <Text style={styles.metricLabel}>Refeições</Text>
+            <Text style={styles.metricValue}>
+              {nutritionSummary.mealsDone} de {nutritionSummary.mealsTotal}
+            </Text>
+
+            <View style={styles.progressTrack}>
+              <View
+                style={[styles.progressFill, { width: `${mealsProgress * 100}%` }]}
+              />
+            </View>
+          </TouchableOpacity>
+
+          {/* CARD ÁGUA */}
+          <View style={styles.metricCard}>
+            <View style={styles.metricTopRow}>
+              <View style={styles.metricIconBox}>
+                <Ionicons
+                  name="water-outline"
+                  size={18}
+                  color={ritmaTheme.colors.textPrimary}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={styles.addWaterPill}
+                onPress={handleAddWater}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.addWaterText}>+ 250 ml</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.metricLabel}>Água</Text>
+            <Text style={styles.metricValue}>
+              {nutritionSummary.waterMl.toLocaleString('pt-BR')} ml
+            </Text>
+
+            <View style={styles.progressTrack}>
+              <View
+                style={[styles.progressFill, { width: `${waterProgress * 100}%` }]}
+              />
+            </View>
+          </View>
+        </View>
+
+        {/* CARD ATALHO: AJUSTAR COM IA */}
+        <TouchableOpacity
+          style={styles.aiShortcutCard}
+          onPress={() => navigation.navigate('IA')}
+          activeOpacity={0.88}
+        >
+          <View style={styles.aiShortcutIcon}>
+            <Ionicons name="sparkles" size={18} color={ritmaTheme.colors.forest} />
+          </View>
+          <View style={styles.aiShortcutContent}>
+            <Text style={styles.aiShortcutTitle}>Ajustar com IA</Text>
+            <Text style={styles.aiShortcutSubtitle}>
+              Mudou a rotina? Revise seu plano.
+            </Text>
+          </View>
+          <Ionicons name="arrow-forward" size={18} color={ritmaTheme.colors.textPrimary} />
         </TouchableOpacity>
-        
-        <View style={{height: 40}} />
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
-  header: { paddingTop: 60, paddingHorizontal: 20, paddingBottom: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  profileRow: { flexDirection: 'row', alignItems: 'center' },
-  profileImage: { width: 50, height: 50, borderRadius: 25, marginRight: 15, borderWidth: 2, borderColor: '#3b82f6' },
-  greeting: { color: '#fff', fontSize: 20, fontWeight: 'bold' },
-  subtitle: { color: '#a1a1aa', fontSize: 14 },
-  notifButton: { padding: 8, backgroundColor: '#18181b', borderRadius: 12, borderWidth: 1, borderColor: '#27272a' },
-  notifBadge: { position: 'absolute', top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: '#ef4444' },
-  content: { paddingHorizontal: 20 },
-  alertCard: { flexDirection: 'row', backgroundColor: '#451a03', padding: 12, borderRadius: 12, marginBottom: 20, borderWidth: 1, borderColor: '#f59e0b', alignItems: 'flex-start' },
-  alertText: { color: '#fbbf24', fontSize: 13, flex: 1, paddingRight: 10, fontWeight: '500' },
-  streakContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#18181b', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 50, marginBottom: 25, borderWidth: 1, borderColor: '#27272a' },
-  streakText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
-  sectionTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginBottom: 15 },
-  heroCard: { height: 160, borderRadius: 24, marginBottom: 25, overflow: 'hidden' },
-  heroGradient: { flex: 1, padding: 20, justifyContent: 'space-between' },
-  heroHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  tagTreino: { backgroundColor: '#3b82f6', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
-  tagText: { color: '#fff', fontWeight: 'bold', fontSize: 12 },
-  timeTag: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(0,0,0,0.3)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-  timeText: { color: '#bfdbfe', fontSize: 12 },
-  heroTitle: { color: '#fff', fontSize: 26, fontWeight: 'bold' },
-  heroFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  heroStatus: { color: '#bfdbfe', fontSize: 14, fontWeight: 'bold' },
-  widgetsRow: { flexDirection: 'row', gap: 15, marginBottom: 25 },
-  widgetCard: { flex: 1, backgroundColor: '#18181b', padding: 16, borderRadius: 20, borderWidth: 1, borderColor: '#27272a' },
-  widgetHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
-  widgetTitle: { color: '#a1a1aa', fontSize: 12, fontWeight: 'bold', textTransform: 'uppercase' },
-  widgetValue: { color: '#fff', fontSize: 24, fontWeight: 'bold' },
-  widgetLabel: { color: '#52525b', fontSize: 12, marginBottom: 10 },
-  miniProgressBg: { height: 4, backgroundColor: '#27272a', borderRadius: 2, overflow: 'hidden' },
-  miniProgressFill: { height: '100%', borderRadius: 2 },
-  evoCard: { borderRadius: 20, overflow: 'hidden', marginBottom: 20 },
-  evoGradient: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 20 },
-  evoContent: { flexDirection: 'row', alignItems: 'center', gap: 15 },
-  evoIconBg: { width: 50, height: 50, borderRadius: 25, backgroundColor: 'rgba(255,255,255,0.1)', justifyContent: 'center', alignItems: 'center' },
-  evoTitle: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
-  evoSubtitle: { color: '#d8b4fe', fontSize: 13, marginTop: 2 }
+  container: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+  },
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  // TOP BAR
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingVertical: 12,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  brandMark: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: ritmaTheme.colors.forest,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandText: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
+  profileButton: {
+    width: 40,
+    height: 40,
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  scrollContent: {
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingBottom: 32,
+  },
+
+  // GREETING
+  greetingSection: {
+    marginTop: 8,
+    marginBottom: 18,
+  },
+  dateOverline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  greetingTitle: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.6,
+  },
+  greetingSubtitle: {
+    fontSize: 14,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+
+  // WEEK CALENDAR
+  weekRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 6,
+    marginBottom: 22,
+  },
+  dayPill: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderRadius: ritmaTheme.radius.md,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+  },
+  dayPillActive: {
+    backgroundColor: ritmaTheme.colors.forest,
+    borderColor: ritmaTheme.colors.forest,
+  },
+  dayWeekText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textMuted,
+    marginBottom: 4,
+  },
+  dayNumberText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  dayTextActive: {
+    color: ritmaTheme.colors.textOnForest,
+  },
+  todayDot: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    marginTop: 4,
+  },
+  todayDotActive: {
+    backgroundColor: ritmaTheme.colors.lime,
+  },
+  todayDotInactive: {
+    backgroundColor: ritmaTheme.colors.forest,
+  },
+
+  // HERO CARD
+  heroCard: {
+    backgroundColor: ritmaTheme.colors.forest,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 20,
+    marginBottom: 24,
+    ...ritmaTheme.shadows.forestHero,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  heroOverline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textOnForestMuted,
+    letterSpacing: 0.8,
+  },
+  aiBadge: {
+    backgroundColor: ritmaTheme.colors.forestElevated,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: ritmaTheme.radius.pill,
+  },
+  aiBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: ritmaTheme.colors.lime,
+    letterSpacing: 0.5,
+  },
+  heroTitle: {
+    fontSize: 26,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textOnForest,
+    letterSpacing: -0.5,
+  },
+  heroMeta: {
+    fontSize: 13,
+    color: ritmaTheme.colors.textOnForestMuted,
+    marginTop: 4,
+    marginBottom: 18,
+  },
+  heroCtaButton: {
+    backgroundColor: ritmaTheme.colors.lime,
+    borderRadius: ritmaTheme.radius.md,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  heroCtaText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textOnLime,
+  },
+
+  // ACOMPANHAMENTO
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 12,
+    letterSpacing: -0.3,
+  },
+  widgetsRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 16,
+  },
+  metricCard: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
+  },
+  metricTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  metricIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  addWaterPill: {
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: ritmaTheme.radius.pill,
+  },
+  addWaterText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: ritmaTheme.colors.forest,
+  },
+  metricLabel: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    marginBottom: 2,
+  },
+  metricValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 12,
+  },
+  progressTrack: {
+    height: 5,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    borderRadius: ritmaTheme.radius.pill,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: ritmaTheme.colors.forest,
+    borderRadius: ritmaTheme.radius.pill,
+  },
+
+  // ATALHO IA
+  aiShortcutCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    gap: 12,
+  },
+  aiShortcutIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: ritmaTheme.colors.lime,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  aiShortcutContent: {
+    flex: 1,
+  },
+  aiShortcutTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  aiShortcutSubtitle: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 1,
+  },
 });

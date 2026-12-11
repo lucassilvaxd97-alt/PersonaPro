@@ -1,62 +1,82 @@
 import React, { useState } from 'react';
-import { 
-  View, Text, TextInput, TouchableOpacity, StyleSheet, 
-  KeyboardAvoidingView, Platform, StatusBar, Alert, ActivityIndicator, ScrollView
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  KeyboardAvoidingView,
+  Platform,
+  StatusBar,
+  Alert,
+  ActivityIndicator,
+  ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { supabase } from '../services/supabase';
+import { ritmaTheme } from '../theme/ritmaTheme';
 
 export default function SignUpScreen({ navigation }: any) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [userType, setUserType] = useState<'student' | 'trainer'>('student');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const showMessage = (title: string, message: string, onOk?: () => void) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${message}`);
+      if (onOk) onOk();
+    } else {
+      Alert.alert(title, message, [{ text: 'OK', onPress: onOk }]);
+    }
+  };
+
   const handleSignUp = async () => {
-    // 1. Validações
-    if (!name || !email || !password || !confirmPassword) {
-      Alert.alert("Campos Vazios", "Preencha todos os campos.");
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanName || !cleanEmail || !password || !confirmPassword) {
+      showMessage('Campos Vazios', 'Preencha todos os campos para continuar.');
       return;
     }
     if (password !== confirmPassword) {
-      Alert.alert("Erro", "As senhas não coincidem.");
+      showMessage('Senhas Diferentes', 'As senhas digitadas não coincidem.');
       return;
     }
     if (password.length < 6) {
-      Alert.alert("Senha Fraca", "A senha deve ter pelo menos 6 caracteres.");
+      showMessage('Senha Curta', 'A senha deve ter pelo menos 6 caracteres.');
       return;
     }
 
     setLoading(true);
 
     try {
-      // 2. Criar Conta no Supabase
-      // O 'options.data' envia os metadados que nosso Trigger no banco vai usar
       const { data, error } = await supabase.auth.signUp({
-        email: email,
-        password: password,
+        email: cleanEmail,
+        password,
         options: {
           data: {
-            full_name: name,
-            role: userType // 'student' ou 'trainer'
-          }
-        }
+            full_name: cleanName,
+          },
+        },
       });
 
       if (error) throw error;
 
-      // 3. Sucesso!
-      Alert.alert(
-        "Conta Criada! 🦖",
-        "Seu cadastro foi realizado com sucesso! Faça login para entrar.",
-        [{ text: "OK", onPress: () => navigation.navigate('Login') }]
-      );
-
+      if (data.session) {
+        navigation.replace('MainTabs');
+      } else {
+        showMessage(
+          'Conta Criada!',
+          'Seu cadastro foi realizado com sucesso. Faça login para entrar.',
+          () => navigation.navigate('Login')
+        );
+      }
     } catch (error: any) {
-      Alert.alert("Erro no Cadastro", error.message);
+      showMessage('Erro no Cadastro', error.message || 'Não foi possível criar sua conta.');
     } finally {
       setLoading(false);
     }
@@ -64,104 +84,155 @@ export default function SignUpScreen({ navigation }: any) {
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#000" />
-      
-      <KeyboardAvoidingView 
+      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+
+      <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.keyboardView}
       >
-        <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.content}>
-            
-            {/* Header com Botão Voltar */}
-            <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
-              <Ionicons name="arrow-back" size={24} color="#fff" />
-            </TouchableOpacity>
+            {/* TOP BAR COM VOLTAR E MARCA */}
+            <View style={styles.topRow}>
+              <TouchableOpacity
+                style={styles.backButton}
+                onPress={() => navigation.goBack()}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="arrow-back" size={20} color={ritmaTheme.colors.textPrimary} />
+              </TouchableOpacity>
 
-            <View style={styles.headerArea}>
-              <Text style={styles.title}>Crie sua conta</Text>
-              <Text style={styles.subtitle}>Junte-se à elite do IRONPRO</Text>
+              <View style={styles.brandRow}>
+                <View style={styles.brandMark}>
+                  <Ionicons name="flash" size={14} color={ritmaTheme.colors.lime} />
+                </View>
+                <Text style={styles.brandText}>ritma.</Text>
+              </View>
             </View>
 
-            {/* SELETOR DE PERFIL */}
-            <View style={styles.toggleContainer}>
-              <TouchableOpacity 
-                style={[styles.toggleButton, userType === 'student' && styles.toggleActive]}
-                onPress={() => setUserType('student')}
-              >
-                <Ionicons name="person" size={16} color={userType === 'student' ? '#fff' : '#71717a'} />
-                <Text style={[styles.toggleText, userType === 'student' && styles.textActive]}>QUERO TREINAR</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity 
-                style={[styles.toggleButton, userType === 'trainer' && styles.toggleActive]}
-                onPress={() => setUserType('trainer')}
-              >
-                <Ionicons name="fitness" size={16} color={userType === 'trainer' ? '#fff' : '#71717a'} />
-                <Text style={[styles.toggleText, userType === 'trainer' && styles.textActive]}>SOU PERSONAL</Text>
-              </TouchableOpacity>
+            <View style={styles.headerArea}>
+              <Text style={styles.overline}>COMECE AGORA</Text>
+              <Text style={styles.title}>Crie sua conta</Text>
+              <Text style={styles.subtitle}>Treino e alimentação no seu ritmo.</Text>
             </View>
 
             {/* FORMULÁRIO */}
             <View style={styles.form}>
-              
               <View style={styles.inputGroup}>
-                <Text style={styles.label}>Nome Completo</Text>
-                <TextInput 
-                  style={styles.input} 
-                  placeholder="Ex: Carlos Silva" 
-                  placeholderTextColor="#52525b" 
-                  value={name} 
-                  onChangeText={setName} 
-                />
+                <Text style={styles.label}>Nome completo</Text>
+                <View style={styles.inputWrapper}>
+                  <Ionicons
+                    name="person-outline"
+                    size={20}
+                    color={ritmaTheme.colors.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Ex: Lucas Nunes"
+                    placeholderTextColor={ritmaTheme.colors.textMuted}
+                    value={name}
+                    onChangeText={setName}
+                  />
+                </View>
               </View>
 
               <View style={styles.inputGroup}>
                 <Text style={styles.label}>E-mail</Text>
-                <TextInput 
-                  style={styles.input} 
-                  placeholder="seu@email.com" 
-                  placeholderTextColor="#52525b" 
-                  keyboardType="email-address" 
-                  autoCapitalize="none"
-                  value={email} 
-                  onChangeText={setEmail} 
-                />
+                <View style={styles.inputWrapper}>
+                  <Ionicons
+                    name="mail-outline"
+                    size={20}
+                    color={ritmaTheme.colors.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="seu@email.com"
+                    placeholderTextColor={ritmaTheme.colors.textMuted}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    value={email}
+                    onChangeText={setEmail}
+                  />
+                </View>
               </View>
 
               <View style={styles.row}>
-                <View style={[styles.inputGroup, { flex: 1, marginRight: 10 }]}>
+                <View style={[styles.inputGroup, styles.halfLeft]}>
                   <Text style={styles.label}>Senha</Text>
-                  <TextInput 
-                    style={styles.input} 
-                    placeholder="******" 
-                    placeholderTextColor="#52525b" 
-                    secureTextEntry 
-                    value={password} 
-                    onChangeText={setPassword} 
-                  />
+                  <View style={styles.inputWrapper}>
+                    <TextInput
+                      style={[styles.input, styles.inputNoLeftIcon]}
+                      placeholder="••••••"
+                      placeholderTextColor={ritmaTheme.colors.textMuted}
+                      secureTextEntry={!showPassword}
+                      value={password}
+                      onChangeText={setPassword}
+                    />
+                  </View>
                 </View>
-                <View style={[styles.inputGroup, { flex: 1 }]}>
+
+                <View style={[styles.inputGroup, styles.halfRight]}>
                   <Text style={styles.label}>Confirmar</Text>
-                  <TextInput 
-                    style={styles.input} 
-                    placeholder="******" 
-                    placeholderTextColor="#52525b" 
-                    secureTextEntry 
-                    value={confirmPassword} 
-                    onChangeText={setConfirmPassword} 
-                  />
+                  <View style={styles.inputWrapper}>
+                    <TextInput
+                      style={[styles.input, styles.inputNoLeftIcon]}
+                      placeholder="••••••"
+                      placeholderTextColor={ritmaTheme.colors.textMuted}
+                      secureTextEntry={!showPassword}
+                      value={confirmPassword}
+                      onChangeText={setConfirmPassword}
+                    />
+                    <TouchableOpacity
+                      onPress={() => setShowPassword(prev => !prev)}
+                      style={styles.eyeButton}
+                    >
+                      <Ionicons
+                        name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                        size={18}
+                        color={ritmaTheme.colors.textSecondary}
+                      />
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
 
-              <TouchableOpacity 
-                style={[styles.signupButton, loading && { opacity: 0.7 }]} 
+              <TouchableOpacity
+                style={[styles.signupButton, loading && styles.signupButtonDisabled]}
                 onPress={handleSignUp}
+                activeOpacity={0.85}
                 disabled={loading}
               >
-                {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.signupButtonText}>CRIAR CONTA</Text>}
+                {loading ? (
+                  <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
+                ) : (
+                  <>
+                    <Text style={styles.signupButtonText}>Criar conta</Text>
+                    <Ionicons
+                      name="arrow-forward"
+                      size={20}
+                      color={ritmaTheme.colors.textOnLime}
+                    />
+                  </>
+                )}
               </TouchableOpacity>
 
+              <View style={styles.divider}>
+                <TouchableOpacity
+                  onPress={() => navigation.navigate('Login')}
+                  style={styles.loginTouchable}
+                >
+                  <Text style={styles.helperText}>
+                    Já tem uma conta? <Text style={styles.helperTextBold}>Entrar</Text>
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         </ScrollView>
@@ -171,27 +242,167 @@ export default function SignUpScreen({ navigation }: any) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
-  keyboardView: { flex: 1 },
-  content: { padding: 24, paddingBottom: 50 },
-  backButton: { marginBottom: 20 },
-  
-  headerArea: { marginBottom: 30 },
-  title: { fontSize: 32, fontWeight: 'bold', color: '#fff', marginBottom: 5 },
-  subtitle: { color: '#a1a1aa', fontSize: 16 },
+  container: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+  },
+  keyboardView: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  content: {
+    padding: ritmaTheme.spacing.xl,
+    paddingBottom: 40,
+  },
 
-  toggleContainer: { flexDirection: 'row', backgroundColor: '#18181b', borderRadius: 12, padding: 4, marginBottom: 30, borderWidth: 1, borderColor: '#27272a' },
-  toggleButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 8, gap: 8 },
-  toggleActive: { backgroundColor: '#27272a', borderWidth: 1, borderColor: '#3f3f46' },
-  toggleText: { color: '#71717a', fontWeight: 'bold', fontSize: 12 },
-  textActive: { color: '#fff' },
+  topRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 28,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  brandMark: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: ritmaTheme.colors.forest,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandText: {
+    fontSize: 20,
+    fontWeight: '900',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
 
-  form: { width: '100%' },
-  inputGroup: { marginBottom: 20 },
-  row: { flexDirection: 'row', justifyContent: 'space-between' },
-  label: { color: '#e4e4e7', fontSize: 14, fontWeight: '600', marginBottom: 8, marginLeft: 4 },
-  input: { backgroundColor: '#18181b', color: '#fff', padding: 16, borderRadius: 12, borderWidth: 1, borderColor: '#27272a', fontSize: 16 },
+  headerArea: {
+    marginBottom: 28,
+  },
+  overline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  title: {
+    fontSize: 32,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.6,
+    marginBottom: 4,
+  },
+  subtitle: {
+    color: ritmaTheme.colors.textSecondary,
+    fontSize: 15,
+  },
 
-  signupButton: { backgroundColor: '#3b82f6', alignItems: 'center', paddingVertical: 18, borderRadius: 12, marginTop: 10, shadowColor: '#3b82f6', shadowOpacity: 0.3, elevation: 6 },
-  signupButtonText: { color: '#fff', fontSize: 16, fontWeight: 'bold', letterSpacing: 1 },
+  form: {
+    width: '100%',
+  },
+  inputGroup: {
+    marginBottom: 18,
+  },
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  halfLeft: {
+    flex: 1,
+    marginRight: 10,
+  },
+  halfRight: {
+    flex: 1,
+  },
+  label: {
+    color: ritmaTheme.colors.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 8,
+    marginLeft: 2,
+  },
+  inputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.md,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
+  },
+  inputIcon: {
+    marginLeft: 16,
+    marginRight: 10,
+  },
+  input: {
+    flex: 1,
+    color: ritmaTheme.colors.textPrimary,
+    paddingVertical: 15,
+    paddingRight: 12,
+    fontSize: 15,
+  },
+  inputNoLeftIcon: {
+    paddingLeft: 14,
+  },
+  eyeButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 14,
+  },
+
+  signupButton: {
+    backgroundColor: ritmaTheme.colors.lime,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 16,
+    borderRadius: ritmaTheme.radius.md,
+    marginTop: 8,
+    gap: 8,
+  },
+  signupButtonDisabled: {
+    opacity: 0.7,
+  },
+  signupButtonText: {
+    color: ritmaTheme.colors.textOnLime,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+
+  divider: {
+    marginTop: 26,
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: ritmaTheme.colors.border,
+    paddingTop: 18,
+  },
+  loginTouchable: {
+    padding: 8,
+  },
+  helperText: {
+    color: ritmaTheme.colors.textSecondary,
+    fontSize: 14,
+  },
+  helperTextBold: {
+    color: ritmaTheme.colors.forest,
+    fontWeight: '800',
+  },
 });

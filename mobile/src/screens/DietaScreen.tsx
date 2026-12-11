@@ -1,337 +1,1082 @@
 import React, { useState, useCallback } from 'react';
-import { 
-  View, Text, StyleSheet, ScrollView, TouchableOpacity, 
-  StatusBar, Dimensions, Alert, ActivityIndicator
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  StatusBar,
+  Dimensions,
+  Alert,
+  ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { BarChart } from "react-native-gifted-charts";
-import { supabase } from '../services/supabase';
+import { BarChart } from 'react-native-gifted-charts';
 import { useFocusEffect } from '@react-navigation/native';
+import { supabase } from '../services/supabase';
+import { ritmaTheme } from '../theme/ritmaTheme';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
+interface FoodItem {
+  name: string;
+  qty: string;
+  kcal?: number;
+}
+
+interface MealItem {
+  id: string;
+  nome: string;
+  horario: string;
+  totalCalories: number;
+  foods: FoodItem[];
+  feito: boolean;
+  expanded: boolean;
+}
+
+interface ShoppingItem {
+  id: string;
+  item: string;
+  check: boolean;
+}
+
 export default function DietaScreen({ navigation }: any) {
   const [loading, setLoading] = useState(true);
-  const [abaAtiva, setAbaAtiva] = useState<'Refeicoes' | 'Resumo' | 'Compras'>('Refeicoes');
-  
-  // --- ESTADOS DO BACKEND ---
-  const [trainerId, setTrainerId] = useState<string | null>(null);
-  const [refeicoes, setRefeicoes] = useState<any[]>([]);
-  const [metaDiaria, setMetaDiaria] = useState({ calorias: 0, proteina: 0, carbo: 0, gordura: 0 });
-  const [xpRequestedToday, setXpRequestedToday] = useState(false);
-  const [sendingXP, setSendingXP] = useState(false);
-  
-  // --- ESTADOS LOCAIS (Lista de Compras Automática) ---
-  const [listaCompras, setListaCompras] = useState<any[]>([]);
-  const [coposAgua, setCoposAgua] = useState(0);
-  const META_AGUA = 12; 
+  const [abaAtiva, setAbaAtiva] = useState<'Refeicoes' | 'Compras' | 'Resumo'>('Refeicoes');
 
-  // --- 1. BUSCAR DIETA E MONTAR MERCADO ---
+  // --- ESTADOS DO BANCO NOVO ---
+  const [refeicoes, setRefeicoes] = useState<MealItem[]>([]);
+  const [metaDiaria, setMetaDiaria] = useState({
+    calorias: 2000,
+    proteina: 150,
+    carbo: 200,
+    gordura: 60,
+  });
+  const [waterMl, setWaterMl] = useState(0);
+  const [waterTargetMl, setWaterTargetMl] = useState(2000);
+  const [listaCompras, setListaCompras] = useState<ShoppingItem[]>([]);
+
   const fetchDiet = async () => {
-    setLoading(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) return;
 
-      const { data: linkData, error: linkErr } = await supabase
-        .from('student_trainer')
-        .select('trainer_id, diet_plan_name')
-        .eq('student_id', user.id)
-        .single();
-
-      if (linkErr) throw new Error("Sem vínculo.");
-      setTrainerId(linkData.trainer_id);
-
-      const nomeDieta = linkData?.diet_plan_name || 'Dieta Padrão'; 
-
-      const { data: dietData } = await supabase
-        .from('diet_templates')
-        .select('meals, macros')
-        .eq('trainer_id', linkData.trainer_id)
-        .eq('name', nomeDieta)
+      // 1. Busca o plano alimentar ativo do aluno
+      const { data: activeDiet, error: dietError } = await supabase
+        .from('diets')
+        .select('id, title, calories_target, protein_g, carbs_g, fats_g, water_ml_target')
+        .eq('user_id', user.id)
+        .eq('is_active', true)
+        .order('created_at', { ascending: false })
         .limit(1)
-        .single();
+        .maybeSingle();
 
-      if (dietData) {
-        if (dietData.macros) {
-          setMetaDiaria({
-            calorias: dietData.macros.calories || 0,
-            proteina: dietData.macros.protein || 0,
-            carbo: dietData.macros.carbs || 0,
-            gordura: dietData.macros.fat || 0
-          });
-        }
+      if (dietError) throw dietError;
 
-        if (dietData.meals && Array.isArray(dietData.meals)) {
-          let itensMercado = new Set<string>(); // Evita itens duplicados na lista de compras
-
-          const formattedMeals = dietData.meals.map((meal: any) => {
-            
-            // Extrai os alimentos para a Lista de Compras
-            meal.option1?.forEach((food: any) => { if(food.name) itensMercado.add(food.name.trim()) });
-            meal.option2?.forEach((food: any) => { if(food.name) itensMercado.add(food.name.trim()) });
-
-            return {
-              id: meal.id || Math.random().toString(),
-              nome: meal.name || 'Refeição',
-              horario: meal.time || '00:00',
-              obs: meal.obs || '',
-              feito: false,
-              opcaoEscolhida: 1,
-              opcao1: meal.option1 || [],
-              opcao2: meal.option2 || []
-            };
-          });
-
-          setRefeicoes(formattedMeals);
-
-          // Constrói a Lista de Compras visual a partir do Set
-          const listaComprasAuto = Array.from(itensMercado).filter(Boolean).map((item, index) => ({
-            id: `compra_${index}`,
-            item: item,
-            check: false
-          }));
-          setListaCompras(listaComprasAuto);
-        }
+      if (!activeDiet) {
+        setRefeicoes([]);
+        setListaCompras([]);
+        return;
       }
 
-      // 2. Verifica XP de hoje
-      const today = new Date().toISOString().split('T')[0];
-      const { data: logs } = await supabase
-        .from('xp_logs')
-        .select('id')
-        .eq('student_id', user.id)
-        .gte('created_at', `${today}T00:00:00Z`);
+      setMetaDiaria({
+        calorias: activeDiet.calories_target || 2000,
+        proteina: activeDiet.protein_g || 150,
+        carbo: activeDiet.carbs_g || 200,
+        gordura: activeDiet.fats_g || 60,
+      });
+      setWaterTargetMl(activeDiet.water_ml_target || 2000);
 
-      if (logs && logs.length > 0) setXpRequestedToday(true);
+      // 2. Busca as refeições vinculadas à dieta
+      const { data: mealsData, error: mealsError } = await supabase
+        .from('diet_meals')
+        .select('id, meal_name, time_label, foods, total_calories, order_index')
+        .eq('diet_id', activeDiet.id)
+        .order('order_index', { ascending: true });
 
-    } catch (error: any) {
-      console.log("Erro na dieta:", error.message);
+      if (mealsError) throw mealsError;
+
+      const itensMercado = new Set<string>();
+
+      const formattedMeals: MealItem[] = (mealsData || []).map((meal: any) => {
+        const foodsList: FoodItem[] = Array.isArray(meal.foods) ? meal.foods : [];
+        foodsList.forEach(food => {
+          if (food?.name) {
+            itensMercado.add(food.name.trim());
+          }
+        });
+
+        return {
+          id: meal.id,
+          nome: meal.meal_name || 'Refeição',
+          horario: meal.time_label || '',
+          totalCalories: meal.total_calories || 0,
+          foods: foodsList,
+          feito: false,
+          expanded: false,
+        };
+      });
+
+      setRefeicoes(formattedMeals);
+
+      const autoShopping: ShoppingItem[] = Array.from(itensMercado)
+        .filter(Boolean)
+        .map((item, idx) => ({
+          id: `compra_${idx}`,
+          item,
+          check: false,
+        }));
+      setListaCompras(autoShopping);
+    } catch (error) {
+      console.log('Erro ao carregar dieta:', error);
     } finally {
       setLoading(false);
     }
   };
 
-  useFocusEffect(useCallback(() => { fetchDiet(); }, []));
+  useFocusEffect(
+    useCallback(() => {
+      fetchDiet();
+    }, [])
+  );
 
-  // --- ACTIONS ---
+  // --- AÇÕES ---
   const toggleRefeicao = (id: string) => {
     setRefeicoes(prev => {
-      const novaLista = prev.map(item => item.id === id ? { ...item, feito: !item.feito } : item);
-      const todasFeitas = novaLista.length > 0 && novaLista.every(r => r.feito);
-      
-      if (todasFeitas && !xpRequestedToday && !sendingXP) {
-        Alert.alert(
-          "DIA 100% CONCLUÍDO! 🏆", 
-          "Você seguiu a dieta à risca. Enviar seu progresso e ganhar +30 XP?",
-          [{ text: "Ainda não", style: 'cancel' }, { text: "Enviar XP", onPress: processarXPDieta }]
-        );
+      const updated = prev.map(item =>
+        item.id === id ? { ...item, feito: !item.feito } : item
+      );
+      const todasFeitas = updated.length > 0 && updated.every(r => r.feito);
+
+      if (todasFeitas && Platform.OS !== 'web') {
+        Alert.alert('Meta do dia concluída!', 'Você registrou todas as refeições de hoje.');
       }
-      return novaLista;
+      return updated;
     });
   };
 
-  const processarXPDieta = async () => {
-    setSendingXP(true);
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      await supabase.from('xp_logs').insert({
-        student_id: user?.id, trainer_id: trainerId, amount: 30, status: 'pendente'
-      });
-      setXpRequestedToday(true);
-      Alert.alert("Boa mutante! 🦍", "XP de Nutrição enviado para aprovação do professor.");
-    } catch (error) { Alert.alert("Erro", "Falha ao enviar XP."); } 
-    finally { setSendingXP(false); }
+  const toggleExpandMeal = (id: string) => {
+    setRefeicoes(prev =>
+      prev.map(item => (item.id === id ? { ...item, expanded: !item.expanded } : item))
+    );
   };
 
-  const mudarOpcao = (id: string, opcao: 1 | 2) => setRefeicoes(prev => prev.map(item => item.id === id ? { ...item, opcaoEscolhida: opcao } : item));
-  const toggleCompra = (id: string) => setListaCompras(prev => prev.map(item => item.id === id ? { ...item, check: !item.check } : item));
-  const addAgua = () => setCoposAgua(prev => prev + 1);
-  const resetAgua = () => setCoposAgua(0);
+  const toggleCompra = (id: string) => {
+    setListaCompras(prev =>
+      prev.map(item => (item.id === id ? { ...item, check: !item.check } : item))
+    );
+  };
+
+  const handleAddWater = () => {
+    setWaterMl(prev => Math.min(prev + 250, waterTargetMl + 1500));
+  };
+
+  const handleResetWater = () => {
+    setWaterMl(0);
+  };
+
+  const mealsDoneCount = refeicoes.filter(r => r.feito).length;
+  const waterProgress = Math.min(waterMl / Math.max(waterTargetMl, 1), 1);
+
+  const getMealIcon = (index: number): keyof typeof Ionicons.glyphMap => {
+    const icons: (keyof typeof Ionicons.glyphMap)[] = [
+      'cafe-outline',
+      'restaurant-outline',
+      'nutrition-outline',
+      'moon-outline',
+    ];
+    return icons[index % icons.length];
+  };
+
+  const formatFoodsSummary = (foods: FoodItem[]) => {
+    if (!foods || foods.length === 0) return 'Toque para ver detalhes';
+    return foods.map(f => f.name).join(', ');
+  };
 
   const barData = [
-    { value: metaDiaria.proteina || 1, label: 'Prot', frontColor: '#3b82f6', topLabelComponent: () => <Text style={{color: '#3b82f6', fontSize: 12, marginBottom: 5, fontWeight: 'bold'}}>{metaDiaria.proteina}g</Text> },
-    { value: metaDiaria.carbo || 1, label: 'Carb', frontColor: '#10b981', topLabelComponent: () => <Text style={{color: '#10b981', fontSize: 12, marginBottom: 5, fontWeight: 'bold'}}>{metaDiaria.carbo}g</Text> },
-    { value: metaDiaria.gordura || 1, label: 'Gord', frontColor: '#f59e0b', topLabelComponent: () => <Text style={{color: '#f59e0b', fontSize: 12, marginBottom: 5, fontWeight: 'bold'}}>{metaDiaria.gordura}g</Text> },
+    {
+      value: metaDiaria.proteina || 1,
+      label: 'Proteína',
+      frontColor: ritmaTheme.colors.forest,
+      topLabelComponent: () => (
+        <Text style={styles.chartTopLabel}>{metaDiaria.proteina}g</Text>
+      ),
+    },
+    {
+      value: metaDiaria.carbo || 1,
+      label: 'Carbo',
+      frontColor: ritmaTheme.colors.limeDark,
+      topLabelComponent: () => (
+        <Text style={styles.chartTopLabel}>{metaDiaria.carbo}g</Text>
+      ),
+    },
+    {
+      value: metaDiaria.gordura || 1,
+      label: 'Gordura',
+      frontColor: '#7A9E87',
+      topLabelComponent: () => (
+        <Text style={styles.chartTopLabel}>{metaDiaria.gordura}g</Text>
+      ),
+    },
   ];
 
-  if (loading) return <View style={styles.loadingBox}><ActivityIndicator color="#10b981" size="large" /></View>;
+  if (loading) {
+    return (
+      <View style={styles.loadingBox}>
+        <ActivityIndicator color={ritmaTheme.colors.forest} size="large" />
+      </View>
+    );
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#000" />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
 
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Nutrição</Text>
-        <Text style={styles.headerSubtitle}>{metaDiaria.calorias || 0} kcal • Foco na Dieta 🎯</Text>
+      {/* TOP BAR EDITORIAL RITMA. */}
+      <View style={styles.topBar}>
+        <View style={styles.brandRow}>
+          <View style={styles.brandMark}>
+            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
+          </View>
+          <Text style={styles.brandText}>ritma.</Text>
+        </View>
+
+        <TouchableOpacity
+          style={styles.profileButton}
+          onPress={() => navigation.navigate('Perfil')}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
+        </TouchableOpacity>
       </View>
 
-      <View style={styles.tabContainer}>
-        <TouchableOpacity style={[styles.tabBtn, abaAtiva === 'Refeicoes' && styles.tabBtnActive]} onPress={() => setAbaAtiva('Refeicoes')}>
-          <Text style={[styles.tabText, abaAtiva === 'Refeicoes' && styles.tabTextActive]}>Refeições</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.tabBtn, abaAtiva === 'Compras' && styles.tabBtnActive]} onPress={() => setAbaAtiva('Compras')}>
-          <Text style={[styles.tabText, abaAtiva === 'Compras' && styles.tabTextActive]}>Compras</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.tabBtn, abaAtiva === 'Resumo' && styles.tabBtnActive]} onPress={() => setAbaAtiva('Resumo')}>
-          <Text style={[styles.tabText, abaAtiva === 'Resumo' && styles.tabTextActive]}>Resumo</Text>
-        </TouchableOpacity>
-      </View>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* CABEÇALHO */}
+        <View style={styles.headerSection}>
+          <Text style={styles.overline}>PLANO ALIMENTAR</Text>
+          <Text style={styles.headerTitle}>Nutrição</Text>
+          <Text style={styles.headerSubtitle}>
+            Veja suas refeições e registre o que consumiu.
+          </Text>
+        </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        
-        {/* --- REFEIÇÕES --- */}
+        {/* PÍLULAS DE NAVEGAÇÃO (Refeições | Compras | Resumo) */}
+        <View style={styles.tabContainer}>
+          <TouchableOpacity
+            style={[styles.tabBtn, abaAtiva === 'Refeicoes' && styles.tabBtnActive]}
+            onPress={() => setAbaAtiva('Refeicoes')}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.tabText, abaAtiva === 'Refeicoes' && styles.tabTextActive]}>
+              Refeições
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabBtn, abaAtiva === 'Compras' && styles.tabBtnActive]}
+            onPress={() => setAbaAtiva('Compras')}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.tabText, abaAtiva === 'Compras' && styles.tabTextActive]}>
+              Compras
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabBtn, abaAtiva === 'Resumo' && styles.tabBtnActive]}
+            onPress={() => setAbaAtiva('Resumo')}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.tabText, abaAtiva === 'Resumo' && styles.tabTextActive]}>
+              Resumo
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ================================================================= */}
+        {/* ABA 1: REFEIÇÕES                                                  */}
+        {/* ================================================================= */}
         {abaAtiva === 'Refeicoes' && (
           <View>
+            {/* CARD DE HIDRATAÇÃO */}
             <View style={styles.waterCard}>
-              <View>
-                <Text style={styles.waterTitle}>Hidratação Diária</Text>
-                <Text style={styles.waterSubtitle}>{coposAgua * 250}ml / {META_AGUA * 250}ml</Text>
+              <View style={styles.waterTopRow}>
+                <View>
+                  <Text style={styles.waterOverline}>HIDRATAÇÃO</Text>
+                  <View style={styles.waterValueRow}>
+                    <Text style={styles.waterCurrent}>
+                      {waterMl.toLocaleString('pt-BR')} ml
+                    </Text>
+                    <Text style={styles.waterTarget}>
+                      {' '}
+                      / {waterTargetMl.toLocaleString('pt-BR')} ml
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.waterActionsRow}>
+                  {waterMl > 0 && (
+                    <TouchableOpacity
+                      style={styles.resetWaterBtn}
+                      onPress={handleResetWater}
+                      activeOpacity={0.8}
+                    >
+                      <Ionicons
+                        name="refresh"
+                        size={16}
+                        color={ritmaTheme.colors.textSecondary}
+                      />
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={styles.btnAddWater}
+                    onPress={handleAddWater}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.textAddWater}>+ 250 ml</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-              <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
-                <TouchableOpacity onPress={resetAgua}><Ionicons name="refresh" size={20} color="#60a5fa" /></TouchableOpacity>
-                <TouchableOpacity style={styles.btnAddWater} onPress={addAgua}>
-                  <Ionicons name="water" size={20} color="#fff" />
-                  <Text style={styles.textAddWater}>+250ml</Text>
-                </TouchableOpacity>
+
+              <View style={styles.progressBarBg}>
+                <View
+                  style={[styles.progressBarFill, { width: `${waterProgress * 100}%` }]}
+                />
               </View>
             </View>
-            <View style={styles.progressBarBg}>
-              <View style={[styles.progressBarFill, {width: `${Math.min((coposAgua/META_AGUA)*100, 100)}%`}]} />
+
+            {/* CABEÇALHO DA LISTA DE REFEIÇÕES */}
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>Refeições de hoje</Text>
+              <Text style={styles.sectionCount}>
+                {mealsDoneCount} de {refeicoes.length} registradas
+              </Text>
             </View>
 
             {refeicoes.length === 0 ? (
-               <View style={styles.emptyState}>
-                 <Ionicons name="restaurant-outline" size={60} color="#27272a" />
-                 <Text style={{color: '#fff', fontSize: 18, marginTop: 15, fontWeight: 'bold'}}>Sem Dieta Vinculada</Text>
-                 <Text style={{color: '#71717a', fontSize: 14, marginTop: 5, textAlign: 'center'}}>Seu professor ainda não vinculou um plano alimentar.</Text>
-               </View>
-            ) : (
-              refeicoes.map((ref) => (
-                <View key={ref.id} style={[styles.card, ref.feito && styles.cardDone]}>
-                  <TouchableOpacity onPress={() => toggleRefeicao(ref.id)} style={styles.cardHeader}>
-                    <View>
-                      <Text style={[styles.cardTitle, ref.feito && styles.textDone]}>{ref.nome}</Text>
-                      <Text style={styles.cardTime}>{ref.horario}</Text>
-                    </View>
-                    <Ionicons name={ref.feito ? "checkmark-circle" : "ellipse-outline"} size={28} color={ref.feito ? "#10b981" : "#52525b"} />
-                  </TouchableOpacity>
-
-                  <View style={styles.optionSelector}>
-                    <TouchableOpacity style={[styles.optionBtn, ref.opcaoEscolhida === 1 && styles.optionBtnActive]} onPress={() => mudarOpcao(ref.id, 1)}>
-                      <Text style={[styles.optionText, ref.opcaoEscolhida === 1 && styles.optionTextActive]}>Opção 1</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={[styles.optionBtn, ref.opcaoEscolhida === 2 && styles.optionBtnActive]} onPress={() => mudarOpcao(ref.id, 2)}>
-                      <Text style={[styles.optionText, ref.opcaoEscolhida === 2 && styles.optionTextActive]}>Opção 2</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  <View style={styles.foodList}>
-                    {(ref.opcaoEscolhida === 1 ? ref.opcao1 : ref.opcao2).map((item: any, index: number) => (
-                      <View key={index} style={styles.foodRowLayout}>
-                        <Text style={[styles.foodQty, ref.feito && styles.textDone]}>{item.qty}</Text>
-                        <Text style={[styles.foodName, ref.feito && styles.textDone]}>{item.name}</Text>
-                      </View>
-                    ))}
-
-                    {ref.obs ? (
-                      <View style={styles.obsBox}>
-                        <Text style={styles.obsTitle}>OBSERVAÇÕES</Text>
-                        <Text style={styles.obsText}>{ref.obs}</Text>
-                      </View>
-                    ) : null}
-                  </View>
+              <View style={styles.emptyCard}>
+                <View style={styles.emptyIconBox}>
+                  <Ionicons name="sparkles" size={22} color={ritmaTheme.colors.forest} />
                 </View>
-              ))
+                <Text style={styles.emptyTitle}>Nenhum plano alimentar ativo</Text>
+                <Text style={styles.emptySubtitle}>
+                  Peça ao Personal IA para montar refeições simples alinhadas ao seu objetivo e
+                  horários.
+                </Text>
+                <TouchableOpacity
+                  style={styles.emptyCtaBtn}
+                  onPress={() => navigation.navigate('IA')}
+                  activeOpacity={0.9}
+                >
+                  <Text style={styles.emptyCtaText}>Gerar dieta com IA</Text>
+                  <Ionicons
+                    name="arrow-forward"
+                    size={18}
+                    color={ritmaTheme.colors.textOnLime}
+                  />
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <>
+                {refeicoes.map((ref, idx) => (
+                  <View
+                    key={ref.id}
+                    style={[styles.mealCard, ref.feito && styles.mealCardDone]}
+                  >
+                    <View style={styles.mealMainRow}>
+                      <TouchableOpacity
+                        style={styles.mealLeftArea}
+                        onPress={() => toggleExpandMeal(ref.id)}
+                        activeOpacity={0.8}
+                      >
+                        <View
+                          style={[
+                            styles.mealIconBox,
+                            ref.feito && styles.mealIconBoxDone,
+                          ]}
+                        >
+                          <Ionicons
+                            name={getMealIcon(idx)}
+                            size={18}
+                            color={
+                              ref.feito
+                                ? ritmaTheme.colors.lime
+                                : ritmaTheme.colors.textPrimary
+                            }
+                          />
+                        </View>
+
+                        <View style={styles.mealTextCol}>
+                          <View style={styles.mealTitleRow}>
+                            <Text
+                              style={[styles.mealTitle, ref.feito && styles.textDone]}
+                              numberOfLines={1}
+                            >
+                              {ref.nome}
+                            </Text>
+                            {ref.horario ? (
+                              <Text style={styles.mealTimePill}>{ref.horario}</Text>
+                            ) : null}
+                          </View>
+                          <Text
+                            style={[styles.mealSummary, ref.feito && styles.textDone]}
+                            numberOfLines={1}
+                          >
+                            {formatFoodsSummary(ref.foods)}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.checkButton}
+                        onPress={() => toggleRefeicao(ref.id)}
+                        activeOpacity={0.7}
+                      >
+                        <Ionicons
+                          name={ref.feito ? 'checkmark-circle' : 'checkmark-outline'}
+                          size={24}
+                          color={
+                            ref.feito
+                              ? ritmaTheme.colors.forest
+                              : ritmaTheme.colors.textMuted
+                          }
+                        />
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* LISTA EXPANDIDA DE ALIMENTOS */}
+                    {ref.expanded && ref.foods.length > 0 && (
+                      <View style={styles.expandedFoodsBox}>
+                        {ref.foods.map((food, fIdx) => (
+                          <View key={fIdx} style={styles.foodRow}>
+                            <Text style={styles.foodQty}>{food.qty}</Text>
+                            <Text style={styles.foodName}>{food.name}</Text>
+                            {food.kcal ? (
+                              <Text style={styles.foodKcal}>{food.kcal} kcal</Text>
+                            ) : null}
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                ))}
+
+                {/* CARD ATALHO: TROCAR UMA REFEIÇÃO COM IA */}
+                <TouchableOpacity
+                  style={styles.swapAiCard}
+                  onPress={() => navigation.navigate('IA')}
+                  activeOpacity={0.88}
+                >
+                  <View style={styles.swapAiTextCol}>
+                    <Text style={styles.swapAiTitle}>Trocar uma refeição</Text>
+                    <Text style={styles.swapAiSubtitle}>
+                      Peça à IA uma opção prática com o que tem em casa.
+                    </Text>
+                  </View>
+                  <Ionicons
+                    name="arrow-forward"
+                    size={18}
+                    color={ritmaTheme.colors.textPrimary}
+                  />
+                </TouchableOpacity>
+              </>
             )}
           </View>
         )}
 
-        {/* --- COMPRAS --- */}
+        {/* ================================================================= */}
+        {/* ABA 2: LISTA DE COMPRAS                                           */}
+        {/* ================================================================= */}
         {abaAtiva === 'Compras' && (
           <View>
-            <Text style={styles.sectionTitle}>Mercado da Semana 🛒</Text>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>Lista de compras</Text>
+              <Text style={styles.sectionCount}>
+                {listaCompras.filter(i => i.check).length} de {listaCompras.length} itens
+              </Text>
+            </View>
+
             {listaCompras.length === 0 ? (
-               <Text style={{color: '#71717a', marginTop: 10}}>Nenhuma dieta vinculada para gerar a lista.</Text>
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>Lista vazia</Text>
+                <Text style={styles.emptySubtitle}>
+                  Assim que sua dieta estiver ativa, os alimentos aparecerão automaticamente
+                  aqui.
+                </Text>
+              </View>
             ) : (
-              listaCompras.map((item) => (
-                <TouchableOpacity key={item.id} style={styles.shopItem} onPress={() => toggleCompra(item.id)}>
-                  <Text style={[styles.shopText, item.check && styles.textDone]}>{item.item}</Text>
-                  <Ionicons name={item.check ? "checkbox" : "square-outline"} size={24} color={item.check ? "#10b981" : "#52525b"} />
-                </TouchableOpacity>
-              ))
+              <View style={styles.shoppingListCard}>
+                {listaCompras.map((item, idx) => (
+                  <TouchableOpacity
+                    key={item.id}
+                    style={[
+                      styles.shopItem,
+                      idx === listaCompras.length - 1 && styles.shopItemLast,
+                    ]}
+                    onPress={() => toggleCompra(item.id)}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons
+                      name={item.check ? 'checkbox' : 'square-outline'}
+                      size={22}
+                      color={
+                        item.check
+                          ? ritmaTheme.colors.forest
+                          : ritmaTheme.colors.textMuted
+                      }
+                    />
+                    <Text style={[styles.shopText, item.check && styles.textDone]}>
+                      {item.item}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
             )}
           </View>
         )}
 
-        {/* --- RESUMO --- */}
+        {/* ================================================================= */}
+        {/* ABA 3: RESUMO DE MACROS                                           */}
+        {/* ================================================================= */}
         {abaAtiva === 'Resumo' && (
-          <View style={styles.chartSection}>
-            <Text style={styles.sectionTitle}>Distribuição de Macros</Text>
-            
-            <View style={styles.chartWrapper}>
-              <BarChart data={barData} barWidth={50} noOfSections={4} barBorderTopLeftRadius={8} barBorderTopRightRadius={8} frontColor="#3b82f6" yAxisThickness={0} xAxisThickness={1} xAxisColor="#3f3f46" yAxisTextStyle={{color: '#a1a1aa'}} xAxisLabelTextStyle={{color: '#fff', fontWeight: 'bold', marginTop: 5}} height={220} width={SCREEN_WIDTH - 80} spacing={40} hideRules isAnimated />
+          <View>
+            <View style={styles.kcalBannerCard}>
+              <Text style={styles.kcalBannerOverline}>META DIÁRIA</Text>
+              <Text style={styles.kcalBannerValue}>
+                {metaDiaria.calorias.toLocaleString('pt-BR')} kcal
+              </Text>
+              <Text style={styles.kcalBannerSub}>
+                Distribuição calculada para o seu plano atual
+              </Text>
             </View>
 
             <View style={styles.detailsGrid}>
-              <View style={[styles.detailCard, {borderColor: '#3b82f6'}]}><Text style={[styles.detailValue, {color: '#3b82f6'}]}>{metaDiaria.proteina}g</Text><Text style={styles.detailLabel}>Proteína</Text></View>
-              <View style={[styles.detailCard, {borderColor: '#10b981'}]}><Text style={[styles.detailValue, {color: '#10b981'}]}>{metaDiaria.carbo}g</Text><Text style={styles.detailLabel}>Carbo</Text></View>
-              <View style={[styles.detailCard, {borderColor: '#f59e0b'}]}><Text style={[styles.detailValue, {color: '#f59e0b'}]}>{metaDiaria.gordura}g</Text><Text style={styles.detailLabel}>Gordura</Text></View>
+              <View style={styles.macroCard}>
+                <Text style={styles.macroValue}>{metaDiaria.proteina}g</Text>
+                <Text style={styles.macroLabel}>Proteína</Text>
+              </View>
+              <View style={styles.macroCard}>
+                <Text style={styles.macroValue}>{metaDiaria.carbo}g</Text>
+                <Text style={styles.macroLabel}>Carboidrato</Text>
+              </View>
+              <View style={styles.macroCard}>
+                <Text style={styles.macroValue}>{metaDiaria.gordura}g</Text>
+                <Text style={styles.macroLabel}>Gordura</Text>
+              </View>
+            </View>
+
+            <View style={styles.chartCard}>
+              <Text style={styles.chartTitle}>Proporção de macronutrientes</Text>
+              <View style={styles.chartWrapper}>
+                <BarChart
+                  data={barData}
+                  barWidth={48}
+                  noOfSections={4}
+                  barBorderTopLeftRadius={8}
+                  barBorderTopRightRadius={8}
+                  yAxisThickness={0}
+                  xAxisThickness={1}
+                  xAxisColor={ritmaTheme.colors.border}
+                  yAxisTextStyle={{ color: ritmaTheme.colors.textMuted, fontSize: 11 }}
+                  xAxisLabelTextStyle={{
+                    color: ritmaTheme.colors.textPrimary,
+                    fontWeight: '700',
+                    fontSize: 12,
+                    marginTop: 6,
+                  }}
+                  height={200}
+                  width={SCREEN_WIDTH - 96}
+                  spacing={38}
+                  hideRules
+                  isAnimated
+                />
+              </View>
             </View>
           </View>
         )}
-
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
-  loadingBox: { flex: 1, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center' },
-  emptyState: { alignItems: 'center', marginTop: 50 },
-  header: { paddingTop: 60, paddingHorizontal: 20, paddingBottom: 15, backgroundColor: '#000' },
-  headerTitle: { fontSize: 28, fontWeight: 'bold', color: '#fff' },
-  headerSubtitle: { fontSize: 14, color: '#10b981', fontWeight: 'bold' },
-  tabContainer: { flexDirection: 'row', paddingHorizontal: 20, marginBottom: 20, gap: 10 },
-  tabBtn: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 20, backgroundColor: '#18181b', borderWidth: 1, borderColor: '#27272a' },
-  tabBtnActive: { backgroundColor: '#10b981', borderColor: '#10b981' },
-  tabText: { color: '#a1a1aa', fontWeight: 'bold', fontSize: 12 },
-  tabTextActive: { color: '#fff' },
-  content: { paddingHorizontal: 20, paddingBottom: 40 },
-  waterCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1e3a8a', padding: 16, borderRadius: 16, marginBottom: 10 },
-  waterTitle: { color: '#bfdbfe', fontSize: 12, fontWeight: 'bold', textTransform: 'uppercase' },
-  waterSubtitle: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
-  btnAddWater: { flexDirection: 'row', backgroundColor: '#3b82f6', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, alignItems: 'center', gap: 5 },
-  textAddWater: { color: '#fff', fontWeight: 'bold', fontSize: 12 },
-  progressBarBg: { height: 6, backgroundColor: '#172554', borderRadius: 3, marginBottom: 20, overflow: 'hidden' },
-  progressBarFill: { height: '100%', backgroundColor: '#60a5fa' },
-  card: { backgroundColor: '#18181b', padding: 16, borderRadius: 16, marginBottom: 15, borderWidth: 1, borderColor: '#27272a' },
-  cardDone: { opacity: 0.6, borderColor: '#10b981' },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  cardTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
-  cardTime: { color: '#10b981', fontWeight: 'bold' },
-  optionSelector: { flexDirection: 'row', backgroundColor: '#09090b', padding: 4, borderRadius: 8, marginBottom: 15 },
-  optionBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 6 },
-  optionBtnActive: { backgroundColor: '#27272a' },
-  optionText: { color: '#52525b', fontSize: 12, fontWeight: 'bold' },
-  optionTextActive: { color: '#fff' },
-  foodList: { paddingLeft: 5 },
-  foodRowLayout: { flexDirection: 'row', marginBottom: 8, alignItems: 'center' },
-  foodQty: { color: '#fff', fontWeight: 'bold', width: 70, fontSize: 15 },
-  foodName: { color: '#a1a1aa', flex: 1, fontSize: 15 },
-  textDone: { textDecorationLine: 'line-through', color: '#52525b' },
-  obsBox: { marginTop: 15, padding: 12, backgroundColor: 'rgba(16, 185, 129, 0.1)', borderRadius: 8, borderLeftWidth: 3, borderLeftColor: '#10b981' },
-  obsTitle: { color: '#10b981', fontSize: 10, fontWeight: 'bold', marginBottom: 4, letterSpacing: 1 },
-  obsText: { color: '#6ee7b7', fontSize: 13, fontStyle: 'italic' },
-  sectionTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginBottom: 15 },
-  shopItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderColor: '#27272a' },
-  shopText: { color: '#d4d4d8', fontSize: 16 },
-  chartSection: { alignItems: 'center', backgroundColor: '#18181b', borderRadius: 20, padding: 20, borderColor: '#27272a', borderWidth: 1 },
-  chartWrapper: { alignItems: 'center', marginBottom: 20, marginTop: 20 },
-  detailsGrid: { flexDirection: 'row', gap: 10, width: '100%' },
-  detailCard: { flex: 1, backgroundColor: '#09090b', padding: 10, borderRadius: 12, borderWidth: 1, alignItems: 'center' },
-  detailValue: { fontSize: 18, fontWeight: 'bold', marginBottom: 5 },
-  detailLabel: { color: '#a1a1aa', fontSize: 12 }
+  container: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+  },
+  loadingBox: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  // TOP BAR
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingVertical: 12,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  brandMark: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: ritmaTheme.colors.forest,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandText: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
+  profileButton: {
+    width: 40,
+    height: 40,
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  content: {
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingBottom: 36,
+  },
+
+  // HEADER
+  headerSection: {
+    marginTop: 8,
+    marginBottom: 18,
+  },
+  overline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  headerTitle: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.6,
+  },
+  headerSubtitle: {
+    fontSize: 14,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+
+  // TABS
+  tabContainer: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 18,
+  },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: 'center',
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+  },
+  tabBtnActive: {
+    backgroundColor: ritmaTheme.colors.forest,
+    borderColor: ritmaTheme.colors.forest,
+  },
+  tabText: {
+    color: ritmaTheme.colors.textSecondary,
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  tabTextActive: {
+    color: ritmaTheme.colors.textOnForest,
+  },
+
+  // WATER CARD
+  waterCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    marginBottom: 22,
+    ...ritmaTheme.shadows.card,
+  },
+  waterTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  waterOverline: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  waterValueRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+  },
+  waterCurrent: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  waterTarget: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: ritmaTheme.colors.textMuted,
+  },
+  waterActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  resetWaterBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  btnAddWater: {
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: ritmaTheme.radius.pill,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.borderStrong,
+  },
+  textAddWater: {
+    color: ritmaTheme.colors.forest,
+    fontWeight: '800',
+    fontSize: 12,
+  },
+  progressBarBg: {
+    height: 6,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    borderRadius: ritmaTheme.radius.pill,
+    overflow: 'hidden',
+  },
+  progressBarFill: {
+    height: '100%',
+    backgroundColor: ritmaTheme.colors.forest,
+    borderRadius: ritmaTheme.radius.pill,
+  },
+
+  // SECTION HEADER
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  sectionCount: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: ritmaTheme.colors.textMuted,
+  },
+
+  // EMPTY STATE
+  emptyCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 24,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    alignItems: 'flex-start',
+    ...ritmaTheme.shadows.card,
+  },
+  emptyIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: ritmaTheme.colors.lime,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  emptyTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 6,
+  },
+  emptySubtitle: {
+    fontSize: 14,
+    color: ritmaTheme.colors.textSecondary,
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  emptyCtaBtn: {
+    width: '100%',
+    backgroundColor: ritmaTheme.colors.lime,
+    borderRadius: ritmaTheme.radius.md,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  emptyCtaText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textOnLime,
+  },
+
+  // MEAL CARDS
+  mealCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.md,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
+  },
+  mealCardDone: {
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+    borderColor: ritmaTheme.colors.borderStrong,
+  },
+  mealMainRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  mealLeftArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingRight: 8,
+  },
+  mealIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  mealIconBoxDone: {
+    backgroundColor: ritmaTheme.colors.forest,
+  },
+  mealTextCol: {
+    flex: 1,
+  },
+  mealTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  mealTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  mealTimePill: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.forest,
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  mealSummary: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+  checkButton: {
+    padding: 6,
+  },
+  textDone: {
+    textDecorationLine: 'line-through',
+    color: ritmaTheme.colors.textMuted,
+  },
+  expandedFoodsBox: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: ritmaTheme.colors.border,
+    gap: 8,
+  },
+  foodRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  foodQty: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: ritmaTheme.colors.forest,
+    width: 68,
+  },
+  foodName: {
+    flex: 1,
+    fontSize: 13,
+    color: ritmaTheme.colors.textPrimary,
+  },
+  foodKcal: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: ritmaTheme.colors.textMuted,
+  },
+
+  // SWAP AI CARD
+  swapAiCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    marginTop: 8,
+    gap: 12,
+  },
+  swapAiTextCol: {
+    flex: 1,
+  },
+  swapAiTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  swapAiSubtitle: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+
+  // SHOPPING LIST
+  shoppingListCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
+  },
+  shopItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: ritmaTheme.colors.border,
+    gap: 12,
+  },
+  shopItemLast: {
+    borderBottomWidth: 0,
+  },
+  shopText: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: ritmaTheme.colors.textPrimary,
+  },
+
+  // RESUMO / MACROS
+  kcalBannerCard: {
+    backgroundColor: ritmaTheme.colors.forest,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 20,
+    marginBottom: 14,
+    ...ritmaTheme.shadows.forestHero,
+  },
+  kcalBannerOverline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textOnForestMuted,
+    letterSpacing: 0.8,
+  },
+  kcalBannerValue: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: ritmaTheme.colors.lime,
+    marginTop: 4,
+  },
+  kcalBannerSub: {
+    fontSize: 13,
+    color: ritmaTheme.colors.textOnForestMuted,
+    marginTop: 2,
+  },
+  detailsGrid: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 16,
+  },
+  macroCard: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.surface,
+    padding: 14,
+    borderRadius: ritmaTheme.radius.md,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    alignItems: 'center',
+    ...ritmaTheme.shadows.card,
+  },
+  macroValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  macroLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+  chartCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
+  },
+  chartTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 16,
+  },
+  chartWrapper: {
+    alignItems: 'center',
+  },
+  chartTopLabel: {
+    color: ritmaTheme.colors.textPrimary,
+    fontSize: 12,
+    marginBottom: 4,
+    fontWeight: '800',
+  },
 });

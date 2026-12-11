@@ -1,19 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {   View,  Text,  StyleSheet,  Animated,  StatusBar,  TouchableOpacity,  Dimensions} from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Animated,
+  StatusBar,
+  TouchableOpacity,
+  Dimensions,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { supabase } from '../services/supabase';
+
 const { width } = Dimensions.get('window');
 
 export default function SplashScreen({ navigation }: any) {
-  const [podeEntrar, setPodeEntrar] = useState(false);
+  const [targetRoute, setTargetRoute] = useState<'MainTabs' | 'Login' | null>(null);
 
   // Animações
-  const fadeAnim = useRef(new Animated.Value(0)).current;  
-  const scaleAnim = useRef(new Animated.Value(0.8)).current; 
-  const barAnim = useRef(new Animated.Value(0)).current; 
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const scaleAnim = useRef(new Animated.Value(0.8)).current;
+  const barAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    // 1. Entrada Triunfal
+    let isMounted = true;
+
+    // 1. Animação de entrada
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
@@ -25,82 +37,83 @@ export default function SplashScreen({ navigation }: any) {
         friction: 6,
         tension: 40,
         useNativeDriver: true,
-      })
+      }),
     ]).start();
 
-    // 2. Barra de Carregamento Fake (Enche em 2.5s)
+    // 2. Barra de progresso (2.2s)
     Animated.timing(barAnim, {
-      toValue: 1, 
-      duration: 2500,
-      useNativeDriver: false, 
+      toValue: 1,
+      duration: 2200,
+      useNativeDriver: false,
     }).start();
 
-    // 3. Libera o clique
-    const timer = setTimeout(() => {
-      setPodeEntrar(true);
-    }, 2500);
+    // 3. Verifica sessão ativa no novo Supabase enquanto a animação roda
+    const checkSessionAndNavigate = async () => {
+      const minDelay = new Promise(resolve => setTimeout(resolve, 2200));
 
-    return () => clearTimeout(timer);
+      const sessionCheck = supabase.auth
+        .getSession()
+        .then(({ data }) => (data.session ? 'MainTabs' : 'Login'))
+        .catch(() => 'Login');
+
+      const [, destination] = await Promise.all([minDelay, sessionCheck]);
+
+      if (isMounted) {
+        setTargetRoute(destination as 'MainTabs' | 'Login');
+        navigation.replace(destination);
+      }
+    };
+
+    checkSessionAndNavigate();
+
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   const handlePress = () => {
-    if (podeEntrar) {
-      navigation.replace('Login');
+    if (targetRoute) {
+      navigation.replace(targetRoute);
     }
   };
 
-  // Interpolação da largura da barra (0% -> 100%)
   const widthInterpolated = barAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: ['0%', '100%']
+    outputRange: ['0%', '100%'],
   });
 
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#000" />
-      
-      <TouchableOpacity 
-        activeOpacity={1} 
-        onPress={handlePress}
-        style={styles.touchableArea}
-      >
-        <Animated.View style={{ opacity: fadeAnim, alignItems: 'center', transform: [{ scale: scaleAnim }] }}>
-          
-          {/* LOGO BOX - ÍCONE DE FORÇA */}
+
+      <TouchableOpacity activeOpacity={1} onPress={handlePress} style={styles.touchableArea}>
+        <Animated.View
+          style={[styles.brandWrapper, { opacity: fadeAnim, transform: [{ scale: scaleAnim }] }]}
+        >
+          {/* LOGO BOX */}
           <View style={styles.logoBox}>
             <View style={styles.logoIconRow}>
-              {/* Haltere inclinado para dar movimento */}
               <Ionicons name="barbell" size={60} color="#fff" style={styles.iconBack} />
-              {/* Raio azul indicando energia/pro */}
               <Ionicons name="flash" size={40} color="#3b82f6" style={styles.iconFront} />
             </View>
           </View>
 
-          {/* NOME DA MARCA ATUALIZADO */}
-          <Text style={styles.brandName}>IRON<Text style={styles.brandSuffix}>PRO</Text></Text>
-          <Text style={styles.tagline}>PROFESSIONAL TRAINING</Text>
-
+          <Text style={styles.brandName}>
+            IRON<Text style={styles.brandSuffix}>PRO</Text>
+          </Text>
+          <Text style={styles.tagline}>AI PERFORMANCE SYSTEM</Text>
         </Animated.View>
 
         {/* BARRA DE PROGRESSO */}
         <View style={styles.loadingContainer}>
-          {/* Fundo da barra */}
           <View style={styles.progressBarBg}>
-            {/* Preenchimento animado */}
-            <Animated.View 
-              style={[
-                styles.progressBarFill, 
-                { width: widthInterpolated }
-              ]} 
-            />
+            <Animated.View style={[styles.progressBarFill, { width: widthInterpolated }]} />
           </View>
-          
-          {/* Texto de Status */}
+
           <Text style={styles.loadingText}>
-            {podeEntrar ? "TAP TO START" : "SYSTEM LOADING..."}
+            {targetRoute ? 'INICIANDO...' : 'CARREGANDO SISTEMA...'}
           </Text>
         </View>
-
       </TouchableOpacity>
     </SafeAreaView>
   );
@@ -109,30 +122,30 @@ export default function SplashScreen({ navigation }: any) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#000', // Preto Puro
+    backgroundColor: '#000',
     justifyContent: 'center',
     alignItems: 'center',
   },
   touchableArea: {
     flex: 1,
-    width: width,
+    width,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 40
+    paddingHorizontal: 40,
   },
-  
-  // --- ESTILO DO LOGO ---
+  brandWrapper: {
+    alignItems: 'center',
+  },
   logoBox: {
     width: 120,
     height: 120,
-    borderRadius: 24, // Quadrado arredondado (App Icon style)
-    backgroundColor: '#09090b', // Cinza muito escuro
+    borderRadius: 24,
+    backgroundColor: '#09090b',
     borderWidth: 2,
-    borderColor: '#3b82f6', // Borda Azul Neon
+    borderColor: '#3b82f6',
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 15,
-    // Glow Neon
     shadowColor: '#3b82f6',
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.5,
@@ -147,38 +160,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   iconBack: {
-    transform: [{ rotate: '-45deg' }], 
-    opacity: 0.9
+    transform: [{ rotate: '-45deg' }],
+    opacity: 0.9,
   },
   iconFront: {
     position: 'absolute',
     bottom: 5,
     right: 10,
-    textShadowColor: 'rgba(0,0,0,1)', // Sombra preta para destacar o raio
+    textShadowColor: 'rgba(0,0,0,1)',
     textShadowOffset: { width: 2, height: 2 },
     textShadowRadius: 4,
   },
-
-  // --- TIPOGRAFIA ---
   brandName: {
-    fontSize: 48, // Aumentei um pouco
-    fontWeight: '900', // Extra Bold
+    fontSize: 48,
+    fontWeight: '900',
     color: '#fff',
     letterSpacing: 1,
-    fontStyle: 'italic', // Itálico = Velocidade
+    fontStyle: 'italic',
   },
   brandSuffix: {
-    color: '#3b82f6', // "PRO" em Azul
+    color: '#3b82f6',
   },
   tagline: {
-    color: '#52525b', // Cinza escuro
+    color: '#52525b',
     fontSize: 10,
-    letterSpacing: 4, // Espaçamento cinematográfico
+    letterSpacing: 4,
     marginTop: 5,
     fontWeight: 'bold',
   },
-
-  // --- BARRA DE LOADING ---
   loadingContainer: {
     position: 'absolute',
     bottom: 80,
@@ -188,20 +197,20 @@ const styles = StyleSheet.create({
   progressBarBg: {
     width: 180,
     height: 4,
-    backgroundColor: '#27272a', // Trilho cinza escuro
+    backgroundColor: '#27272a',
     borderRadius: 2,
     overflow: 'hidden',
     marginBottom: 12,
   },
   progressBarFill: {
     height: '100%',
-    backgroundColor: '#3b82f6', // Enchimento Azul
+    backgroundColor: '#3b82f6',
   },
   loadingText: {
     color: '#3b82f6',
     fontSize: 12,
     fontWeight: 'bold',
     letterSpacing: 1.5,
-    opacity: 0.9
-  }
+    opacity: 0.9,
+  },
 });

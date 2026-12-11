@@ -1,210 +1,549 @@
 import React, { useState, useEffect } from 'react';
-import * as FileSystem from 'expo-file-system';
-import { 
-  View, Text, StyleSheet, TextInput, TouchableOpacity, 
-  ActivityIndicator, Alert, ScrollView, Image, Platform 
+import {
+  View,
+  Text,
+  StyleSheet,
+  TextInput,
+  TouchableOpacity,
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+  Image,
+  Platform,
+  StatusBar,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as ImagePicker from 'expo-image-picker';
+import { decode } from 'base64-arraybuffer';
 import { supabase } from '../services/supabase';
-import * as ImagePicker from 'expo-image-picker'; 
-// 🚀 Importante para converter a imagem no mobile
-import { decode } from 'base64-arraybuffer'; 
+import { ritmaTheme } from '../theme/ritmaTheme';
+
+type GenderOption = 'masculino' | 'feminino' | 'outro';
+
+const GENDER_OPTIONS: { value: GenderOption; label: string }[] = [
+  { value: 'masculino', label: 'Masculino' },
+  { value: 'feminino', label: 'Feminino' },
+  { value: 'outro', label: 'Outro' },
+];
 
 export default function DadosPessoaisScreen({ navigation }: any) {
-  const [loading, setLoading] = useState(false);
-  const [nome, setNome] = useState("");
-  const [sexo, setSexo] = useState("");
-  const [email, setEmail] = useState(""); 
-  // Estado para a foto (agora buscará do banco)
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null); 
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
 
+  const [nome, setNome] = useState('');
+  const [sexo, setSexo] = useState<GenderOption | ''>('');
+  const [email, setEmail] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+
+  const showMessage = (title: string, message: string, onOk?: () => void) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${message}`);
+      if (onOk) onOk();
+    } else {
+      Alert.alert(title, message, [{ text: 'OK', onPress: onOk }]);
+    }
+  };
+
   const fetchUserData = async () => {
-    setLoading(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) return;
-      setEmail(user.email || ""); 
+
+      setEmail(user.email || '');
 
       const { data: profile } = await supabase
         .from('profiles')
-        .select('full_name, gender, avatar_url') // ✅ Busca avatar_url
+        .select('full_name, gender, avatar_url')
         .eq('id', user.id)
         .single();
 
       if (profile) {
-        setNome(profile.full_name || "");
-        setSexo(profile.gender || "");
-        setAvatarUrl(profile.avatar_url || null); // ✅ Carrega a foto existente
+        setNome(profile.full_name || '');
+        setSexo((profile.gender as GenderOption) || '');
+        setAvatarUrl(profile.avatar_url || null);
       }
-    } catch (error) { console.log(error); } finally { setLoading(false); }
+    } catch (error) {
+      console.log('Erro ao buscar dados pessoais:', error);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  useEffect(() => { fetchUserData(); }, []);
+  useEffect(() => {
+    fetchUserData();
+  }, []);
 
-  // --- 📸 FUNÇÃO DE UPLOAD REAL PARA O SUPABASE STORAGE ---
-  const uploadAvatar = async (uri: string) => {
-  try {
-    setUploading(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
+  // --- UPLOAD COMPATÍVEL COM WEB E MOBILE ---
+  const uploadAvatar = async (uri: string, base64?: string | null) => {
+    try {
+      setUploading(true);
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
 
-    // 1. Gerar nome de arquivo único (Evita cache antigo)
-    const fileExt = uri.split('.').pop();
-    const fileName = `${user.id}-${Date.now()}.${fileExt}`;
+      let fileBody: ArrayBuffer;
+      if (base64) {
+        fileBody = decode(base64);
+      } else {
+        const response = await fetch(uri);
+        fileBody = await response.arrayBuffer();
+      }
 
-    // 2. LER A IMAGEM COMO BASE64 (Onde dava o erro de FileSystem)
-    const base64 = await FileSystem.readAsStringAsync(uri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
+      const fileName = `${user.id}/${Date.now()}.png`;
 
-    // 3. ENVIAR PARA O SUPABASE STORAGE
-    const { data, error: uploadError } = await supabase.storage
-      .from('avatars')
-      .upload(fileName, decode(base64), {
-        contentType: `image/${fileExt}`,
-        upsert: true
-      });
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(fileName, fileBody, {
+          contentType: 'image/png',
+          upsert: true,
+        });
 
-    if (uploadError) throw uploadError;
+      if (uploadError) throw uploadError;
 
-    // 4. PEGAR A URL PÚBLICA
-    const { data: { publicUrl } } = supabase.storage
-      .from('avatars')
-      .getPublicUrl(fileName);
+      const {
+        data: { publicUrl },
+      } = supabase.storage.from('avatars').getPublicUrl(fileName);
 
-    // 5. ATUALIZAR A TABELA PROFILES
-    const { error: updateError } = await supabase
-      .from('profiles')
-      .update({ avatar_url: publicUrl })
-      .eq('id', user.id);
+      const bustedUrl = `${publicUrl}?t=${Date.now()}`;
 
-    if (updateError) throw updateError;
+      const { error: updateError } = await supabase
+        .from('profiles')
+        .update({
+          avatar_url: bustedUrl,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', user.id);
 
-    setAvatarUrl(publicUrl);
-    Alert.alert("IRONPRO 🦾", "Foto blindada no seu perfil!");
+      if (updateError) throw updateError;
 
-  } catch (error: any) {
-    console.error("Erro no Processo:", error);
-    Alert.alert("Erro no Upload", "Certifique-se de que o bucket 'avatars' é público no Supabase.");
-  } finally {
-    setUploading(false);
-  }
-};
+      setAvatarUrl(bustedUrl);
+      showMessage('Foto atualizada', 'Sua foto de perfil foi salva com sucesso.');
+    } catch (error: any) {
+      console.error('Erro no upload:', error);
+      showMessage(
+        'Erro no upload',
+        error.message || 'Certifique-se de que o bucket "avatars" está público no Supabase.'
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const pickImage = async () => {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    
-    if (status !== 'granted') {
-      Alert.alert("IRONPRO", "Precisamos de permissão para acessar suas fotos!");
-      return;
+    if (Platform.OS !== 'web') {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        showMessage('Permissão necessária', 'Precisamos de permissão para acessar suas fotos.');
+        return;
+      }
     }
 
-    let result = await ImagePicker.launchImageLibraryAsync({
+    const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
-      aspect: [1, 1], // Quadrada
-      quality: 0.3, // Qualidade baixa para upload rápido
+      aspect: [1, 1],
+      quality: 0.6,
+      base64: true,
     });
 
-    if (!result.canceled) {
-      // 🚀 Chama a função de upload real
-      uploadAvatar(result.assets[0].uri);
+    if (!result.canceled && result.assets && result.assets.length > 0) {
+      const asset = result.assets[0];
+      uploadAvatar(asset.uri, asset.base64);
     }
   };
 
   const handleSave = async () => {
-    // Mantém o salvamento de Nome e Sexo que já tínhamos
-    setLoading(true);
+    const cleanName = nome.trim();
+    if (!cleanName) {
+      showMessage('Nome obrigatório', 'Informe seu nome antes de salvar.');
+      return;
+    }
+
+    setSaving(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      await supabase.from('profiles').upsert({
-        id: user?.id,
-        full_name: nome,
-        gender: sexo,
-        updated_at: new Date()
-      });
-      Alert.alert("IRONPRO", "Dados salvos.");
-      navigation.goBack(); 
-    } catch (error) { Alert.alert("Erro", "Falha ao salvar."); } finally { setLoading(false); }
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          full_name: cleanName,
+          gender: sexo || null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', user.id);
+
+      if (error) throw error;
+
+      showMessage('Dados salvos', 'Suas informações pessoais foram atualizadas.', () =>
+        navigation.goBack()
+      );
+    } catch (error: any) {
+      showMessage('Erro ao salvar', error.message || 'Falha ao atualizar os dados.');
+    } finally {
+      setSaving(false);
+    }
   };
 
+  if (loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color={ritmaTheme.colors.forest} />
+      </View>
+    );
+  }
+
   return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={{padding: 20}} showsVerticalScrollIndicator={false}>
-        {/* ... (Header mantido) ... */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()}>
-          <Ionicons name="arrow-back" size={24} color="#3b82f6" />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+
+      {/* TOP BAR */}
+      <View style={styles.topBar}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backButton}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="arrow-back" size={20} color={ritmaTheme.colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.title}>Editar Perfil</Text>
+
+        <View style={styles.brandRow}>
+          <View style={styles.brandMark}>
+            <Ionicons name="flash" size={14} color={ritmaTheme.colors.lime} />
+          </View>
+          <Text style={styles.brandText}>ritma.</Text>
+        </View>
       </View>
 
-      {/* SEÇÃO DA FOTO REAL */}
-      <View style={styles.photoSection}>
-        <View style={styles.avatarWrapper}>
-          {/* Mostra a foto real do banco OU a foto padrão */}
-          {uploading ? (
-            <View style={[styles.avatar, styles.avatarLoading]}><ActivityIndicator color="#3b82f6" /></View>
-          ) : (
-            <Image 
-              source={{ uri: avatarUrl || 'https://github.com/shadcn.png' }} 
-              style={styles.avatar} 
-            />
-          )}
-          <TouchableOpacity style={styles.cameraBtn} onPress={pickImage} disabled={uploading}>
-            <Ionicons name="camera" size={20} color="#fff" />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.headerSection}>
+          <Text style={styles.overline}>PREFERÊNCIAS</Text>
+          <Text style={styles.title}>Dados pessoais</Text>
+          <Text style={styles.subtitle}>Gerencie seu nome, foto e identificação.</Text>
+        </View>
+
+        {/* FOTO DE PERFIL */}
+        <View style={styles.photoSection}>
+          <TouchableOpacity
+            style={styles.avatarWrapper}
+            onPress={pickImage}
+            disabled={uploading}
+            activeOpacity={0.85}
+          >
+            {uploading ? (
+              <View style={[styles.avatar, styles.avatarLoading]}>
+                <ActivityIndicator color={ritmaTheme.colors.forest} />
+              </View>
+            ) : avatarUrl ? (
+              <Image source={{ uri: avatarUrl }} style={styles.avatar} />
+            ) : (
+              <View style={[styles.avatar, styles.avatarPlaceholder]}>
+                <Ionicons name="person-outline" size={38} color={ritmaTheme.colors.forest} />
+              </View>
+            )}
+
+            <View style={styles.cameraBtn}>
+              <Ionicons name="camera" size={16} color={ritmaTheme.colors.textOnLime} />
+            </View>
           </TouchableOpacity>
+          <Text style={styles.photoTip}>
+            {uploading ? 'Enviando foto...' : 'Toque para alterar sua foto'}
+          </Text>
         </View>
-        <Text style={styles.photoTip}>{uploading ? "Subindo..." : "Toque na câmera para mudar"}</Text>
-      </View>
 
-      {/* ... (Inputs mantidos) ... */}
-       <View style={styles.inputGroup}>
-        <Text style={styles.label}>E-MAIL (NÃO ALTERÁVEL)</Text>
-        <TextInput style={[styles.input, {color: '#71717a'}]} value={email} editable={false} />
+        {/* CAMPOS */}
+        <View style={styles.inputGroup}>
+          <Text style={styles.label}>E-mail</Text>
+          <View style={[styles.inputWrapper, styles.disabledInput]}>
+            <Ionicons
+              name="mail-outline"
+              size={18}
+              color={ritmaTheme.colors.textMuted}
+              style={styles.inputIcon}
+            />
+            <Text style={styles.disabledEmailText} numberOfLines={1}>
+              {email}
+            </Text>
+            <Ionicons
+              name="lock-closed-outline"
+              size={16}
+              color={ritmaTheme.colors.textMuted}
+            />
+          </View>
 
-        <Text style={styles.label}>NOME NO APP</Text>
-        <TextInput style={styles.input} value={nome} onChangeText={setNome} placeholder="Seu nome maromba" placeholderTextColor="#52525b" />
+          <Text style={styles.label}>Nome completo</Text>
+          <View style={styles.inputWrapper}>
+            <Ionicons
+              name="person-outline"
+              size={18}
+              color={ritmaTheme.colors.textMuted}
+              style={styles.inputIcon}
+            />
+            <TextInput
+              style={styles.input}
+              value={nome}
+              onChangeText={setNome}
+              placeholder="Ex: Lucas Nunes"
+              placeholderTextColor={ritmaTheme.colors.textMuted}
+            />
+          </View>
 
-        <Text style={styles.label}>SEXO</Text>
-        <View style={styles.genderRow}>
-          {['Masculino', 'Feminino'].map((item) => (
-            <TouchableOpacity key={item} style={[styles.genderBtn, sexo === item && styles.genderBtnActive]} onPress={() => setSexo(item)}>
-              <Text style={[styles.genderText, sexo === item && {color: '#000'}]}>{item}</Text>
-            </TouchableOpacity>
-          ))}
+          <Text style={styles.label}>Sexo</Text>
+          <View style={styles.genderRow}>
+            {GENDER_OPTIONS.map(item => {
+              const isSelected = sexo === item.value;
+              return (
+                <TouchableOpacity
+                  key={item.value}
+                  style={[styles.genderBtn, isSelected && styles.genderBtnActive]}
+                  onPress={() => setSexo(item.value)}
+                  activeOpacity={0.85}
+                >
+                  <Text style={[styles.genderText, isSelected && styles.genderTextActive]}>
+                    {item.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
         </View>
-      </View>
 
-      <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={loading || uploading}>
-        {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.saveBtnText}>CONFIRMAR MUDANÇAS</Text>}
-      </TouchableOpacity>
-
-      <View style={{height: 40}} />
-    </ScrollView>
+        <TouchableOpacity
+          style={[styles.saveBtn, (saving || uploading) && styles.saveBtnDisabled]}
+          onPress={handleSave}
+          disabled={saving || uploading}
+          activeOpacity={0.88}
+        >
+          {saving ? (
+            <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
+          ) : (
+            <>
+              <Text style={styles.saveBtnText}>Confirmar mudanças</Text>
+              <Ionicons name="checkmark" size={20} color={ritmaTheme.colors.textOnLime} />
+            </>
+          )}
+        </TouchableOpacity>
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  // ... (Estilos mantidos, adicionando o loading do avatar)
-  container: { flex: 1, backgroundColor: '#000' },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 15, marginTop: 40, marginBottom: 25 },
-  title: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
-  photoSection: { alignItems: 'center', marginBottom: 25 },
-  avatarWrapper: { position: 'relative' },
-  avatar: { width: 110, height: 110, borderRadius: 55, borderWidth: 2, borderColor: '#3b82f6' },
-  avatarLoading: { justifyContent: 'center', alignItems: 'center', backgroundColor: '#18181b' },
-  cameraBtn: { position: 'absolute', bottom: 2, right: 2, backgroundColor: '#3b82f6', width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center', borderWidth: 3, borderColor: '#000' },
-  photoTip: { color: '#71717a', fontSize: 12, marginTop: 8 },
-  inputGroup: { marginBottom: 20 },
-  label: { color: '#3b82f6', fontSize: 11, fontWeight: 'bold', marginBottom: 8, marginTop: 20, textTransform: 'uppercase', letterSpacing: 1 },
-  input: { backgroundColor: '#18181b', color: '#fff', padding: 15, borderRadius: 12, borderWidth: 1, borderColor: '#27272a' },
-  genderRow: { flexDirection: 'row', gap: 10, marginTop: 5 },
-  genderBtn: { flex: 1, padding: 15, borderRadius: 12, borderWidth: 1, borderColor: '#27272a', alignItems: 'center', backgroundColor: '#18181b' },
-  genderBtnActive: { backgroundColor: '#3b82f6', borderColor: '#3b82f6' },
-  genderText: { color: '#fff', fontWeight: 'bold' },
-  saveBtn: { backgroundColor: '#fff', padding: 18, borderRadius: 12, alignItems: 'center', marginTop: 40 },
-  saveBtnText: { color: '#000', fontWeight: 'bold', fontSize: 16 },
+  container: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+  },
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  // TOP BAR
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingVertical: 12,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  brandMark: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: ritmaTheme.colors.forest,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandText: {
+    fontSize: 20,
+    fontWeight: '900',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
+
+  scrollContent: {
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingBottom: 40,
+  },
+  headerSection: {
+    marginTop: 8,
+    marginBottom: 24,
+  },
+  overline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  title: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.6,
+  },
+  subtitle: {
+    fontSize: 14,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+
+  // PHOTO SECTION
+  photoSection: {
+    alignItems: 'center',
+    marginBottom: 24,
+  },
+  avatarWrapper: {
+    position: 'relative',
+  },
+  avatar: {
+    width: 108,
+    height: 108,
+    borderRadius: 32,
+    borderWidth: 2,
+    borderColor: ritmaTheme.colors.borderStrong,
+  },
+  avatarLoading: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+  },
+  avatarPlaceholder: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+  },
+  cameraBtn: {
+    position: 'absolute',
+    bottom: -4,
+    right: -4,
+    backgroundColor: ritmaTheme.colors.lime,
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 3,
+    borderColor: ritmaTheme.colors.background,
+  },
+  photoTip: {
+    color: ritmaTheme.colors.forest,
+    fontSize: 13,
+    fontWeight: '700',
+    marginTop: 12,
+  },
+
+  // INPUTS
+  inputGroup: {
+    marginBottom: 12,
+  },
+  label: {
+    color: ritmaTheme.colors.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 8,
+    marginTop: 16,
+    marginLeft: 2,
+  },
+  inputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surface,
+    paddingHorizontal: 14,
+    borderRadius: ritmaTheme.radius.md,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
+  },
+  inputIcon: {
+    marginRight: 10,
+  },
+  input: {
+    flex: 1,
+    color: ritmaTheme.colors.textPrimary,
+    paddingVertical: 15,
+    fontSize: 15,
+  },
+  disabledInput: {
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    paddingVertical: 15,
+  },
+  disabledEmailText: {
+    flex: 1,
+    color: ritmaTheme.colors.textSecondary,
+    fontSize: 15,
+  },
+
+  genderRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  genderBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: ritmaTheme.radius.md,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surface,
+  },
+  genderBtnActive: {
+    backgroundColor: ritmaTheme.colors.forest,
+    borderColor: ritmaTheme.colors.forest,
+  },
+  genderText: {
+    color: ritmaTheme.colors.textSecondary,
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  genderTextActive: {
+    color: ritmaTheme.colors.textOnForest,
+  },
+
+  saveBtn: {
+    backgroundColor: ritmaTheme.colors.lime,
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+    borderRadius: ritmaTheme.radius.md,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 28,
+  },
+  saveBtnDisabled: {
+    opacity: 0.65,
+  },
+  saveBtnText: {
+    color: ritmaTheme.colors.textOnLime,
+    fontWeight: '800',
+    fontSize: 16,
+  },
 });

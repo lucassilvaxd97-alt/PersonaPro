@@ -1,275 +1,430 @@
-import 'fast-text-encoding'; // 👈 O escudo contra o erro de TextDecoder
-import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { 
-  View, 
-  Text, 
-  StyleSheet, 
-  TouchableOpacity, 
-  Dimensions, 
-  ScrollView, 
-  Modal, 
+import React, { useState, useCallback, useMemo } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  Dimensions,
+  ScrollView,
+  Modal,
   TextInput,
   Alert,
-  ActivityIndicator
+  ActivityIndicator,
+  Platform,
+  StatusBar,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { BarChart } from "react-native-gifted-charts"; 
-import { GLView } from 'expo-gl';
-import { Renderer } from 'expo-three';
-import * as THREE from 'three';
-import Slider from '@react-native-community/slider';
-import { supabase } from '../services/supabase';
+import { BarChart } from 'react-native-gifted-charts';
 import { useFocusEffect } from '@react-navigation/native';
-
-
-// @ts-ignore
-import { GLTFLoader } from 'three-stdlib'; 
+import { supabase } from '../services/supabase';
+import { ritmaTheme } from '../theme/ritmaTheme';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
+const SHORT_DAYS = ['Dom.', 'Seg.', 'Ter.', 'Qua.', 'Qui.', 'Sex.', 'Sáb.'];
+const SHORT_MONTHS = [
+  'jan.',
+  'fev.',
+  'mar.',
+  'abr.',
+  'mai.',
+  'jun.',
+  'jul.',
+  'ago.',
+  'set.',
+  'out.',
+  'nov.',
+  'dez.',
+];
 
+interface WorkoutLogItem {
+  id: string;
+  workoutTitle: string;
+  durationMinutes: number;
+  completedAt: string;
+  dateLabel: string;
+}
 
-const HUMAN_MODEL_URL = 'https://cbzkibbgwfyxrupzhvla.supabase.co/storage/v1/object/public/AVATARSCREEN/base_male_body_meshy.glb';
-
-export default function AvatarScreen() {
+export default function AvatarScreen({ navigation }: any) {
   const [loading, setLoading] = useState(true);
-  const [abaAtiva, setAbaAtiva] = useState<'Graficos' | 'Historico' | '3D'>('3D');
-  const [historico, setHistorico] = useState<any[]>([]);
-  
+  const [savingWeight, setSavingWeight] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
-  const [novoPeso, setNovoPeso] = useState('');
-  const [novaGordura, setNovaGordura] = useState('');
-  const [salvando, setSalvando] = useState(false);
 
-  const [pesoSimulado, setPesoSimulado] = useState(70);
-  const [gorduraSimulada, setGorduraSimulada] = useState(15);
+  const [weeklyTarget, setWeeklyTarget] = useState(3);
+  const [currentWeight, setCurrentWeight] = useState<number | null>(null);
+  const [lastWeightDate, setLastWeightDate] = useState<string>('');
+  const [novoPesoInput, setNovoPesoInput] = useState('');
 
-  const fetchHistorico = async () => {
-    setLoading(true);
+  const [workoutLogs, setWorkoutLogs] = useState<WorkoutLogItem[]>([]);
+  const [weeklyBuckets, setWeeklyBuckets] = useState<number[]>([0, 0, 0, 0]);
+
+  const showMessage = (title: string, message: string) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
+
+  // Calcula os intervalos das últimas 4 semanas (Semana -3 até Semana Atual)
+  const getWeekStart = (date: Date) => {
+    const d = new Date(date);
+    d.setHours(0, 0, 0, 0);
+    const day = d.getDay();
+    const diff = day === 0 ? -6 : 1 - day; // Segunda-feira como início da semana
+    d.setDate(d.getDate() + diff);
+    return d;
+  };
+
+  const fetchEvolutionData = async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) return;
 
-      const { data, error } = await supabase
-        .from('evolution_logs')
-        .select('*')
-        .eq('student_id', user.id)
-        .order('created_at', { ascending: true });
+      // 1. Busca peso atual e meta semanal em profiles
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('weight_kg, weekly_frequency, updated_at')
+        .eq('id', user.id)
+        .single();
+
+      if (profile) {
+        setWeeklyTarget(profile.weekly_frequency || 3);
+        if (profile.weight_kg !== null && profile.weight_kg !== undefined) {
+          setCurrentWeight(Number(profile.weight_kg));
+          if (profile.updated_at) {
+            const upd = new Date(profile.updated_at);
+            setLastWeightDate(
+              `registrado em ${upd.getDate()} ${SHORT_MONTHS[upd.getMonth()]}`
+            );
+          }
+        }
+      }
+
+      // 2. Busca logs de treino das últimas 4 semanas
+      const now = new Date();
+      const currentWeekStart = getWeekStart(now);
+      const fourWeeksAgo = new Date(currentWeekStart);
+      fourWeeksAgo.setDate(currentWeekStart.getDate() - 21);
+
+      const { data: logs, error } = await supabase
+        .from('workout_logs')
+        .select('id, workout_title, duration_minutes, completed_at')
+        .eq('user_id', user.id)
+        .gte('completed_at', fourWeeksAgo.toISOString())
+        .order('completed_at', { ascending: false });
 
       if (error) throw error;
-      
-      if (data && data.length > 0) {
-        const formatado = data.map(log => {
-          const date = new Date(log.created_at);
-          return {
-            id: log.id,
-            data: `${date.getDate().toString().padStart(2, '0')}/${(date.getMonth() + 1).toString().padStart(2, '0')}`,
-            peso: Number(log.weight),
-            gordura: Number(log.body_fat)
-          };
+
+      const buckets = [0, 0, 0, 0]; // [3 sem atrás, 2 sem atrás, 1 sem atrás, esta semana]
+      const formattedLogs: WorkoutLogItem[] = [];
+
+      (logs || []).forEach((log: any) => {
+        const completedDate = new Date(log.completed_at);
+        const logWeekStart = getWeekStart(completedDate);
+        const diffWeeks = Math.round(
+          (currentWeekStart.getTime() - logWeekStart.getTime()) / (7 * 24 * 60 * 60 * 1000)
+        );
+
+        if (diffWeeks >= 0 && diffWeeks <= 3) {
+          buckets[3 - diffWeeks] += 1;
+        }
+
+        const dayStr = SHORT_DAYS[completedDate.getDay()];
+        const mins = log.duration_minutes || 45;
+
+        formattedLogs.push({
+          id: log.id,
+          workoutTitle: log.workout_title || 'Treino concluído',
+          durationMinutes: mins,
+          completedAt: log.completed_at,
+          dateLabel: `${dayStr}, ${mins} min`,
         });
-        setHistorico(formatado);
-        
-        const ultimo = formatado[formatado.length - 1];
-        setPesoSimulado(ultimo.peso);
-        setGorduraSimulada(ultimo.gordura);
-      } else {
-        setHistorico([]);
-      }
+      });
+
+      setWeeklyBuckets(buckets);
+      setWorkoutLogs(formattedLogs);
     } catch (error) {
-      console.log("Erro ao buscar histórico:", error);
+      console.log('Erro ao carregar dados de evolução:', error);
     } finally {
       setLoading(false);
     }
   };
 
-  useFocusEffect(useCallback(() => { fetchHistorico(); }, []));
+  useFocusEffect(
+    useCallback(() => {
+      fetchEvolutionData();
+    }, [])
+  );
 
-  const salvarMedicao = async () => {
-    if (!novoPeso || !novaGordura) return Alert.alert("Atenção", "Preenche o peso e a gordura!");
-    setSalvando(true);
+  const handleSaveWeight = async () => {
+    const parsed = parseFloat(novoPesoInput.replace(',', '.'));
+    if (isNaN(parsed) || parsed < 25 || parsed > 350) {
+      showMessage('Peso inválido', 'Digite um peso válido em kg (ex: 72.5).');
+      return;
+    }
+
+    setSavingWeight(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) return;
 
-      const p = parseFloat(novoPeso.replace(',', '.'));
-      const g = parseFloat(novaGordura.replace(',', '.'));
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          weight_kg: parsed,
+          updated_at: nowIso,
+        })
+        .eq('id', user.id);
 
-      const { error: logError } = await supabase.from('evolution_logs').insert({
-        student_id: user.id, weight: p, body_fat: g
-      });
-      if (logError) throw logError;
+      if (error) throw error;
 
-      await supabase.from('student_trainer').update({ weight: p, body_fat: g }).eq('student_id', user.id);
-
-      Alert.alert("Sucesso! 💪", "Novo físico registado no Protocolo Caverna!");
+      setCurrentWeight(parsed);
+      const now = new Date();
+      setLastWeightDate(`registrado em ${now.getDate()} ${SHORT_MONTHS[now.getMonth()]}`);
       setModalVisible(false);
-      setNovoPeso('');
-      setNovaGordura('');
-      fetchHistorico(); 
+      setNovoPesoInput('');
     } catch (error: any) {
-      Alert.alert("Erro ao salvar", error.message);
+      showMessage('Erro ao salvar', error.message || 'Não foi possível atualizar seu peso.');
     } finally {
-      setSalvando(false);
+      setSavingWeight(false);
     }
   };
 
-  const dadosGraficoAgrupado: any[] = [];
-  historico.forEach((h) => {
-    dadosGraficoAgrupado.push({ value: h.peso, label: h.data, spacing: 4, labelWidth: 30, labelTextStyle: { color: '#a1a1aa', fontSize: 10 }, frontColor: '#3b82f6', topLabelComponent: () => <Text style={{color: '#3b82f6', fontSize: 9, marginBottom: 2}}>{h.peso}</Text> });
-    dadosGraficoAgrupado.push({ value: h.gordura, frontColor: '#ef4444', spacing: 32, topLabelComponent: () => <Text style={{color: '#ef4444', fontSize: 9, marginBottom: 2}}>{h.gordura}%</Text> });
-  });
+  const completedThisWeek = weeklyBuckets[3] || 0;
 
-  if (loading) return <View style={styles.loadingOverlay}><ActivityIndicator size="large" color="#d8b4fe" /></View>;
+  const barData = useMemo(() => {
+    const labels = ['3 sem.', '2 sem.', '1 sem.', 'Atual'];
+    return weeklyBuckets.map((count, idx) => {
+      const isCurrent = idx === 3;
+      return {
+        value: count,
+        label: labels[idx],
+        frontColor: isCurrent ? ritmaTheme.colors.forest : '#B5D692',
+        topLabelComponent: () => (
+          <Text style={styles.barTopLabel}>{count}</Text>
+        ),
+      };
+    });
+  }, [weeklyBuckets]);
+
+  if (loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color={ritmaTheme.colors.forest} />
+      </View>
+    );
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Minha Evolução</Text>
-        <View style={styles.tabContainer}>
-          <TabButton title="Avatar 3D" active={abaAtiva === '3D'} onPress={() => setAbaAtiva('3D')} />
-          <TabButton title="Gráficos" active={abaAtiva === 'Graficos'} onPress={() => setAbaAtiva('Graficos')} />
-          <TabButton title="Histórico" active={abaAtiva === 'Historico'} onPress={() => setAbaAtiva('Historico')} />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+
+      {/* TOP BAR EDITORIAL RITMA. */}
+      <View style={styles.topBar}>
+        <View style={styles.brandRow}>
+          <View style={styles.brandMark}>
+            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
+          </View>
+          <Text style={styles.brandText}>ritma.</Text>
         </View>
+
+        <TouchableOpacity
+          style={styles.profileButton}
+          onPress={() => navigation.navigate('Perfil')}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
+        </TouchableOpacity>
       </View>
 
-      {abaAtiva === '3D' && (
-        <View style={{flex: 1}}>
-          <View style={styles.floatingStats}>
-            <View>
-              <Text style={styles.statLabel}>PESO SIMULADO</Text>
-              <Text style={styles.statValue}>{pesoSimulado.toFixed(1)} kg</Text>
-            </View>
-            <View style={styles.divider} />
-            <View>
-              <Text style={styles.statLabel}>GORDURA</Text>
-              <Text style={styles.statValue}>{gorduraSimulada.toFixed(1)}%</Text>
-            </View>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* CABEÇALHO */}
+        <View style={styles.headerSection}>
+          <Text style={styles.overline}>SEU PROGRESSO</Text>
+          <Text style={styles.pageTitle}>Evolução</Text>
+          <Text style={styles.pageSubtitle}>Acompanhe sua frequência e suas medidas.</Text>
+        </View>
+
+        {/* CARDS RESUMO: ESTA SEMANA + ÚLTIMO PESO */}
+        <View style={styles.summaryRow}>
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryOverline}>ESTA SEMANA</Text>
+            <Text style={styles.summaryMainValue}>
+              {completedThisWeek} de {weeklyTarget}
+            </Text>
+            <Text style={styles.summarySubtext}>treinos concluídos</Text>
           </View>
 
-          <View style={styles.canvasContainer}>
-            <AvatarHumanScene peso={pesoSimulado} gordura={gorduraSimulada} modelUrl={HUMAN_MODEL_URL} />
-          </View>
-          
-          <View style={styles.simulatorContainer}>
-            <Text style={styles.simulatorTitle}> Simulador Corporal</Text>
-            
-            <View style={styles.sliderBox}>
-              <View style={styles.sliderHeader}>
-                <Text style={styles.sliderLabel}>Ganho de Massa (Peso)</Text>
-                <Text style={styles.sliderValue}>{pesoSimulado.toFixed(1)} kg</Text>
-              </View>
-              <Slider
-                style={styles.slider}
-                minimumValue={40}
-                maximumValue={150}
-                value={pesoSimulado}
-                onValueChange={setPesoSimulado}
-                minimumTrackTintColor="#3b82f6"
-                maximumTrackTintColor="#27272a"
-                thumbTintColor="#3b82f6"
-              />
-            </View>
-
-            <View style={styles.sliderBox}>
-              <View style={styles.sliderHeader}>
-                <Text style={styles.sliderLabel}>Secar (Percentual de Gordura)</Text>
-                <Text style={styles.sliderValue}>{gorduraSimulada.toFixed(1)}%</Text>
-              </View>
-              <Slider
-                style={styles.slider}
-                minimumValue={3}
-                maximumValue={50}
-                value={gorduraSimulada}
-                onValueChange={setGorduraSimulada}
-                minimumTrackTintColor="#ef4444"
-                maximumTrackTintColor="#27272a"
-                thumbTintColor="#ef4444"
-              />
-            </View>
-          </View>
-
-          <TouchableOpacity style={styles.updateButton} onPress={() => setModalVisible(true)}>
-            <Text style={styles.updateButtonText}>SALVAR MEDIDAS REAIS</Text>
+          <TouchableOpacity
+            style={[styles.summaryCard, styles.summaryCardTint]}
+            onPress={() => {
+              setNovoPesoInput(currentWeight ? String(currentWeight).replace('.', ',') : '');
+              setModalVisible(true);
+            }}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.summaryOverline}>ÚLTIMO PESO</Text>
+            <Text style={styles.summaryMainValue}>
+              {currentWeight !== null
+                ? `${currentWeight.toFixed(1).replace('.', ',')} kg`
+                : '-- kg'}
+            </Text>
+            <Text style={styles.summarySubtext}>
+              {lastWeightDate || 'toque para registrar'}
+            </Text>
           </TouchableOpacity>
         </View>
-      )}
 
-      {/* --- ABA GRÁFICOS --- */}
-      {abaAtiva === 'Graficos' && (
-        <ScrollView style={styles.contentContainer}>
-          <Text style={styles.chartTitle}>Comparativo: Peso vs Gordura</Text>
-          <Text style={styles.chartSubtitle}>🔵 Peso (kg)  |  🔴 Gordura (%)</Text>
-          <View style={styles.chartBox}>
-            {historico.length < 2 ? (
-               <View style={{alignItems: 'center', padding: 30, opacity: 0.5}}>
-                 <Ionicons name="bar-chart" size={40} color="#71717a" />
-                 <Text style={{color: '#71717a', marginTop: 10, textAlign: 'center'}}>Regista pelo menos 2 pesagens para gerar o gráfico.</Text>
-               </View>
-            ) : (
-              <BarChart data={dadosGraficoAgrupado} barWidth={16} noOfSections={4} barBorderTopLeftRadius={4} barBorderTopRightRadius={4} yAxisThickness={0} xAxisThickness={1} xAxisColor="#3f3f46" yAxisTextStyle={{color: '#52525b'}} hideRules height={220} width={SCREEN_WIDTH - 90} isAnimated initialSpacing={20} />
-            )}
-          </View>
-        </ScrollView>
-      )}
-
-      {/* --- ABA HISTÓRICO --- */}
-      {abaAtiva === 'Historico' && (
-        <ScrollView style={styles.contentContainer}>
-          <View style={styles.tableCard}>
-            <View style={styles.tableHeader}>
-              <Text style={[styles.tableHeadText, {flex: 1.2, textAlign: 'left'}]}>DATA</Text>
-              <Text style={[styles.tableHeadText, {flex: 1, textAlign: 'center'}]}>PESO</Text>
-              <Text style={[styles.tableHeadText, {flex: 1, textAlign: 'right'}]}>BF %</Text>
+        {/* GRÁFICO DE FREQUÊNCIA SEMANAL */}
+        <View style={styles.chartCard}>
+          <View style={styles.chartHeaderRow}>
+            <View>
+              <Text style={styles.chartTitle}>Frequência de treino</Text>
+              <Text style={styles.chartSubtitle}>Treinos concluídos por semana</Text>
             </View>
-            {historico.length === 0 ? (
-               <Text style={{color: '#71717a', textAlign: 'center', padding: 20}}>Nenhum registo ainda.</Text>
-            ) : (
-              historico.slice().reverse().map((item, index, arr) => {
-                const prevItem = arr[index + 1];
-                const diffPeso = prevItem ? item.peso - prevItem.peso : 0;
-                const iconPeso = diffPeso < 0 ? 'arrow-down' : diffPeso > 0 ? 'arrow-up' : 'remove';
-                const colorPeso = diffPeso < 0 ? '#10b981' : diffPeso > 0 ? '#ef4444' : '#52525b';
-                const diffGord = prevItem ? item.gordura - prevItem.gordura : 0;
-                const iconGord = diffGord < 0 ? 'arrow-down' : diffGord > 0 ? 'arrow-up' : 'remove';
-                const colorGord = diffGord < 0 ? '#10b981' : diffGord > 0 ? '#ef4444' : '#52525b';
-
-                return (
-                  <View key={item.id} style={[styles.tableRow, index !== arr.length - 1 && styles.borderBottom]}>
-                    <Text style={[styles.tableCell, {flex: 1.2, color: '#a1a1aa'}]}>{item.data}</Text>
-                    <View style={{flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6}}>
-                      <Text style={{color: '#fff', fontWeight: 'bold', fontSize: 15}}>{item.peso}</Text>
-                      {prevItem && <Ionicons name={iconPeso} size={14} color={colorPeso} />}
-                    </View>
-                    <View style={{flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6}}>
-                      <Text style={{color: '#fff', fontSize: 14}}>{item.gordura}</Text>
-                      {prevItem && <Ionicons name={iconGord} size={12} color={colorGord} />}
-                    </View>
-                  </View>
-                );
-              })
-            )}
+            <View style={styles.weeksBadge}>
+              <Text style={styles.weeksBadgeText}>4 semanas</Text>
+            </View>
           </View>
-          <TouchableOpacity style={styles.updateButton} onPress={() => setModalVisible(true)}>
-            <Text style={styles.updateButtonText}>NOVA MEDIÇÃO</Text>
-          </TouchableOpacity>
-        </ScrollView>
-      )}
 
+          <View style={styles.chartWrapper}>
+            <BarChart
+              data={barData}
+              barWidth={36}
+              noOfSections={4}
+              maxValue={Math.max(weeklyTarget + 1, ...weeklyBuckets, 4)}
+              barBorderTopLeftRadius={8}
+              barBorderTopRightRadius={8}
+              yAxisThickness={0}
+              xAxisThickness={1}
+              xAxisColor={ritmaTheme.colors.border}
+              yAxisTextStyle={{ color: ritmaTheme.colors.textMuted, fontSize: 11 }}
+              xAxisLabelTextStyle={{
+                color: ritmaTheme.colors.textSecondary,
+                fontWeight: '700',
+                fontSize: 11,
+                marginTop: 6,
+              }}
+              height={150}
+              width={SCREEN_WIDTH - 104}
+              spacing={32}
+              hideRules
+              isAnimated
+            />
+          </View>
+        </View>
+
+        {/* ATIVIDADE RECENTE */}
+        <View style={styles.recentHeaderRow}>
+          <Text style={styles.sectionTitle}>Atividade recente</Text>
+          <Text style={styles.sectionCount}>
+            {workoutLogs.length === 1
+              ? '1 concluído'
+              : `${workoutLogs.length} concluídos`}
+          </Text>
+        </View>
+
+        {workoutLogs.length === 0 ? (
+          <View style={styles.emptyActivityCard}>
+            <Text style={styles.emptyActivityTitle}>Nenhum treino registrado ainda</Text>
+            <Text style={styles.emptyActivitySub}>
+              Conclua um treino na aba Treino para acompanhar sua consistência aqui.
+            </Text>
+          </View>
+        ) : (
+          workoutLogs.slice(0, 5).map((item, idx) => (
+            <View key={item.id} style={styles.activityCard}>
+              <View style={styles.activityIndexBox}>
+                <Text style={styles.activityIndexText}>
+                  {String(idx + 1).padStart(2, '0')}
+                </Text>
+              </View>
+              <View style={styles.activityInfo}>
+                <Text style={styles.activityTitle} numberOfLines={1}>
+                  {item.workoutTitle}
+                </Text>
+                <Text style={styles.activitySub}>{item.dateLabel}</Text>
+              </View>
+              <Ionicons
+                name="checkmark-circle"
+                size={20}
+                color={ritmaTheme.colors.forest}
+              />
+            </View>
+          ))
+        )}
+
+        {/* BOTÃO REGISTRAR MEDIDAS */}
+        <TouchableOpacity
+          style={styles.registerMeasureCard}
+          onPress={() => {
+            setNovoPesoInput(currentWeight ? String(currentWeight).replace('.', ',') : '');
+            setModalVisible(true);
+          }}
+          activeOpacity={0.85}
+        >
+          <View style={styles.measureIconBox}>
+            <Ionicons
+              name="scale-outline"
+              size={18}
+              color={ritmaTheme.colors.textPrimary}
+            />
+          </View>
+          <Text style={styles.registerMeasureText}>Registrar medidas</Text>
+          <Ionicons
+            name="arrow-forward"
+            size={18}
+            color={ritmaTheme.colors.textPrimary}
+          />
+        </TouchableOpacity>
+      </ScrollView>
+
+      {/* MODAL DE REGISTRO DE PESO */}
       <Modal visible={modalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Atualizar Físico Real</Text>
-            <Text style={styles.inputLabel}>Peso Atual (kg)</Text>
-            <TextInput style={styles.input} keyboardType="numeric" placeholder="Ex: 95.5" placeholderTextColor="#52525b" value={novoPeso} onChangeText={setNovoPeso} />
-            <Text style={styles.inputLabel}>Gordura Atual (%)</Text>
-            <TextInput style={styles.input} keyboardType="numeric" placeholder="Ex: 24" placeholderTextColor="#52525b" value={novaGordura} onChangeText={setNovaGordura} />
+            <Text style={styles.modalOverline}>ATUALIZAÇÃO CORPORAL</Text>
+            <Text style={styles.modalTitle}>Registrar peso atual</Text>
+
+            <Text style={styles.inputLabel}>Peso (kg)</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="decimal-pad"
+              placeholder="Ex: 70,5"
+              placeholderTextColor={ritmaTheme.colors.textMuted}
+              value={novoPesoInput}
+              onChangeText={setNovoPesoInput}
+              autoFocus
+            />
+
             <View style={styles.modalButtons}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={() => setModalVisible(false)} disabled={salvando}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setModalVisible(false)}
+                disabled={savingWeight}
+              >
                 <Text style={styles.cancelText}>Cancelar</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={salvarMedicao} disabled={salvando}>
-                {salvando ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveText}>Salvar</Text>}
+
+              <TouchableOpacity
+                style={styles.saveBtn}
+                onPress={handleSaveWeight}
+                disabled={savingWeight}
+              >
+                {savingWeight ? (
+                  <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
+                ) : (
+                  <Text style={styles.saveText}>Salvar peso</Text>
+                )}
               </TouchableOpacity>
             </View>
           </View>
@@ -279,171 +434,341 @@ export default function AvatarScreen() {
   );
 }
 
-const TabButton = ({ title, active, onPress }: any) => (
-  <TouchableOpacity style={[styles.tabBtn, active && styles.tabBtnActive]} onPress={onPress}>
-    <Text style={[styles.tabText, active && styles.tabTextActive]}>{title}</Text>
-  </TouchableOpacity>
-);
-
-// --- CENA 3D GLTF (COM MORPH TARGETS INTELIGENTES) ---
-function AvatarHumanScene({ peso, gordura, modelUrl }: { peso: number, gordura: number, modelUrl: string }) {
-  const modelRef = useRef<THREE.Group | null>(null);
-  const meshesRef = useRef<THREE.Mesh[]>([]); 
-  const [isLoading, setIsLoading] = useState(true);
-  const frameId = useRef<number>(0); 
-
-  const onContextCreate = async (gl: any) => {
-    const { drawingBufferWidth: width, drawingBufferHeight: height } = gl;
-    const renderer = new Renderer({ gl });
-    renderer.setSize(width, height);
-    renderer.setClearColor(0x000000, 0);
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
-    camera.position.set(0, 0, 5.0); 
-
-    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
-    keyLight.position.set(2, 4, 3);
-    scene.add(keyLight);
-
-    const carregarModelo = async () => {
-      try {
-        const response = await fetch(modelUrl);
-        const arrayBuffer = await response.arrayBuffer();
-        const loader = new GLTFLoader();
-
-        loader.parse(arrayBuffer, '', (gltf: any) => {
-          const model = gltf.scene;
-          const foundMeshes: THREE.Mesh[] = [];
-
-          model.traverse((child: any) => {
-            if (child.isMesh) {
-              child.castShadow = true;
-              child.material = new THREE.MeshStandardMaterial({ 
-                color: 0x9ca3af, roughness: 0.4, metalness: 0.5 
-              }); 
-              
-              // 🎯 Captura apenas as partes que têm músculos/gordura
-              if (child.morphTargetDictionary && child.morphTargetInfluences) {
-                foundMeshes.push(child);
-              }
-            }
-          });
-
-          // Ajustes de Escala e Posição (Enquadramento que arrumamos)
-          const box = new THREE.Box3().setFromObject(model);
-          const size = box.getSize(new THREE.Vector3());
-          const center = box.getCenter(new THREE.Vector3());
-          const baseScale = 3.0 / size.y; 
-          model.scale.set(baseScale, baseScale, baseScale);
-          model.position.x = -center.x * baseScale;
-          model.position.y = -(size.y / 2) * baseScale; 
-          model.position.z = -center.z * baseScale;
-
-          // 🚀 SALVANDO AS MALHAS
-          meshesRef.current = foundMeshes;
-          modelRef.current = model;
-          scene.add(model);
-          
-          console.log(`✅ SCANNER: ${foundMeshes.length} partes do corpo prontas para amassar.`);
-          setIsLoading(false);
-        });
-      } catch (error) {
-        console.error('Erro no carregamento:', error);
-        setIsLoading(false);
-      }
-    };
-
-    carregarModelo();
-
-    const render = () => {
-      frameId.current = requestAnimationFrame(render);
-      if (modelRef.current) {
-        modelRef.current.rotation.y += 0.005; 
-      }
-      renderer.render(scene, camera);
-      gl.endFrameEXP();
-    };
-    render();
-  };
-
-  // 🔥 O NOVO COMANDO DE MUTAÇÃO
-  useEffect(() => {
-    if (meshesRef.current.length === 0) return;
-
-    // Vamos usar o peso para testar esse morph target "0"
-    const influence = Math.max(0, Math.min(1, (peso - 60) / 60));
-
-    console.log(`📏 Testando Morph Target "0" com valor: ${influence}`);
-
-    meshesRef.current.forEach((mesh) => {
-      const influences = mesh.morphTargetInfluences;
-      if (influences) {
-        // 🚨 Mudamos de 'bodyMuscle' para '0' que é o que apareceu no seu LOG
-        influences[0] = influence; 
-      }
-    });
-
-  }, [peso, gordura, isLoading]); // isLoading aqui garante que aplica assim que carregar
-
-  return (
-    <View style={{flex: 1, backgroundColor: '#000'}}>
-      {isLoading && (
-        <View style={styles.loadingOverlay}>
-          <ActivityIndicator size="large" color="#3b82f6" />
-          <Text style={styles.loadingText}>A forjar o shape do IRONPRO...</Text>
-        </View>
-      )}
-      <GLView style={{ flex: 1 }} onContextCreate={onContextCreate} />
-    </View>
-  );
-}
-
-// ... ESTILOS (MANTIDOS INTACTOS)
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
-  header: { paddingTop: 60, backgroundColor: '#000', paddingBottom: 10 },
-  headerTitle: { fontSize: 24, fontWeight: 'bold', color: '#fff', textAlign: 'center', marginBottom: 15 },
-  tabContainer: { flexDirection: 'row', justifyContent: 'center', gap: 10, paddingHorizontal: 20 },
-  tabBtn: { paddingVertical: 8, paddingHorizontal: 16, borderRadius: 20, backgroundColor: '#18181b', borderWidth: 1, borderColor: '#27272a' },
-  tabBtnActive: { backgroundColor: '#4c1d95', borderColor: '#4c1d95' }, 
-  tabText: { color: '#a1a1aa', fontWeight: 'bold', fontSize: 12 },
-  tabTextActive: { color: '#fff' },
-  floatingStats: { position: 'absolute', top: 20, left: 20, right: 20, zIndex: 10, backgroundColor: 'rgba(24, 24, 27, 0.9)', padding: 16, borderRadius: 16, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', borderWidth: 1, borderColor: '#27272a' },
-  statLabel: { color: '#a1a1aa', fontSize: 10, fontWeight: 'bold' },
-  statValue: { color: '#fff', fontSize: 24, fontWeight: 'bold' },
-  divider: { width: 1, height: 30, backgroundColor: '#3f3f46' },
-  canvasContainer: { flex: 1, marginTop: 70, marginBottom: 5 },
-  simulatorContainer: { paddingHorizontal: 20, marginBottom: 5 },
-  simulatorTitle: { color: '#d8b4fe', fontWeight: 'bold', fontSize: 14, marginBottom: 5, textAlign: 'center' },
-  sliderBox: { backgroundColor: '#18181b', padding: 10, borderRadius: 12, borderWidth: 1, borderColor: '#27272a', marginBottom: 8 },
-  sliderHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 0 },
-  sliderLabel: { color: '#a1a1aa', fontSize: 11, fontWeight: 'bold' },
-  sliderValue: { color: '#fff', fontSize: 13, fontWeight: 'bold' },
-  slider: { width: '100%', height: 35 },
-  loadingOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center', zIndex: 20 },
-  loadingText: { color: '#fff', marginTop: 10 },
-  contentContainer: { padding: 20 },
-  chartTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginBottom: 5, marginTop: 10 },
-  chartSubtitle: { color: '#a1a1aa', fontSize: 12, marginBottom: 20 },
-  chartBox: { backgroundColor: '#18181b', paddingVertical: 25, paddingHorizontal: 10, borderRadius: 16, marginBottom: 20, alignItems: 'center', borderWidth: 1, borderColor: '#27272a', overflow: 'hidden' },
-  tableCard: { backgroundColor: '#18181b', borderRadius: 16, borderWidth: 1, borderColor: '#27272a', overflow: 'hidden', padding: 10 },
-  tableHeader: { flexDirection: 'row', borderBottomWidth: 1, borderColor: '#3f3f46', paddingBottom: 10, marginBottom: 5, paddingHorizontal: 5 },
-  tableHeadText: { color: '#52525b', fontWeight: 'bold', fontSize: 11, textTransform: 'uppercase' },
-  tableRow: { flexDirection: 'row', paddingVertical: 14, alignItems: 'center', paddingHorizontal: 5 },
-  borderBottom: { borderBottomWidth: 1, borderColor: '#27272a' },
-  tableCell: { fontSize: 14 },
-  updateButton: { marginHorizontal: 20, marginBottom: 15, backgroundColor: '#4c1d95', padding: 14, borderRadius: 12, alignItems: 'center' },
-  updateButtonText: { color: '#fff', fontWeight: 'bold' },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', padding: 20 },
-  modalContent: { backgroundColor: '#18181b', padding: 24, borderRadius: 24, borderWidth: 1, borderColor: '#27272a' },
-  modalTitle: { color: '#fff', fontSize: 20, fontWeight: 'bold', marginBottom: 20, textAlign: 'center' },
-  inputLabel: { color: '#a1a1aa', marginBottom: 8, fontWeight: 'bold' },
-  input: { backgroundColor: '#09090b', color: '#fff', padding: 16, borderRadius: 12, marginBottom: 20, borderWidth: 1, borderColor: '#27272a', fontSize: 16 },
-  modalButtons: { flexDirection: 'row', gap: 10 },
-  cancelBtn: { flex: 1, padding: 16, backgroundColor: '#27272a', borderRadius: 12, alignItems: 'center' },
-  saveBtn: { flex: 1, padding: 16, backgroundColor: '#4c1d95', borderRadius: 12, alignItems: 'center' },
-  cancelText: { color: '#fff', fontWeight: 'bold' },
-  saveText: { color: '#fff', fontWeight: 'bold' }
+  container: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+  },
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  // TOP BAR
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingVertical: 12,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  brandMark: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: ritmaTheme.colors.forest,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandText: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
+  profileButton: {
+    width: 40,
+    height: 40,
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  scrollContent: {
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingBottom: 36,
+  },
+
+  // HEADER
+  headerSection: {
+    marginTop: 8,
+    marginBottom: 18,
+  },
+  overline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  pageTitle: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.6,
+  },
+  pageSubtitle: {
+    fontSize: 14,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+
+  // SUMMARY CARDS
+  summaryRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 18,
+  },
+  summaryCard: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    ...ritmaTheme.shadows.card,
+  },
+  summaryCardTint: {
+    backgroundColor: ritmaTheme.colors.surfaceTint,
+    borderColor: ritmaTheme.colors.borderStrong,
+  },
+  summaryOverline: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 6,
+  },
+  summaryMainValue: {
+    fontSize: 24,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
+  summarySubtext: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 3,
+  },
+
+  // CHART CARD
+  chartCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    marginBottom: 22,
+    ...ritmaTheme.shadows.card,
+  },
+  chartHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 16,
+  },
+  chartTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  chartSubtitle: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+  weeksBadge: {
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: ritmaTheme.radius.pill,
+  },
+  weeksBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textSecondary,
+  },
+  chartWrapper: {
+    alignItems: 'center',
+  },
+  barTopLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 4,
+  },
+
+  // RECENT ACTIVITY
+  recentHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  sectionCount: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: ritmaTheme.colors.textMuted,
+  },
+  emptyActivityCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.md,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    marginBottom: 14,
+  },
+  emptyActivityTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 4,
+  },
+  emptyActivitySub: {
+    fontSize: 13,
+    color: ritmaTheme.colors.textSecondary,
+    lineHeight: 18,
+  },
+  activityCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.md,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    marginBottom: 10,
+    gap: 12,
+    ...ritmaTheme.shadows.card,
+  },
+  activityIndexBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  activityIndexText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  activityInfo: {
+    flex: 1,
+  },
+  activityTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textPrimary,
+  },
+  activitySub: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+
+  // REGISTER MEASURE BUTTON
+  registerMeasureCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.md,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    marginTop: 4,
+    gap: 12,
+    ...ritmaTheme.shadows.card,
+  },
+  measureIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  registerMeasureText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textPrimary,
+  },
+
+  // MODAL
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(20, 41, 29, 0.65)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalContent: {
+    backgroundColor: ritmaTheme.colors.surface,
+    padding: 24,
+    borderRadius: ritmaTheme.radius.xl,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+  },
+  modalOverline: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  modalTitle: {
+    color: ritmaTheme.colors.textPrimary,
+    fontSize: 22,
+    fontWeight: '800',
+    marginBottom: 18,
+  },
+  inputLabel: {
+    color: ritmaTheme.colors.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 8,
+  },
+  input: {
+    backgroundColor: ritmaTheme.colors.background,
+    color: ritmaTheme.colors.textPrimary,
+    padding: 15,
+    borderRadius: ritmaTheme.radius.md,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.borderStrong,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  modalButtons: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  cancelBtn: {
+    flex: 1,
+    padding: 15,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    borderRadius: ritmaTheme.radius.md,
+    alignItems: 'center',
+  },
+  saveBtn: {
+    flex: 1,
+    padding: 15,
+    backgroundColor: ritmaTheme.colors.lime,
+    borderRadius: ritmaTheme.radius.md,
+    alignItems: 'center',
+  },
+  cancelText: {
+    color: ritmaTheme.colors.textPrimary,
+    fontWeight: '700',
+  },
+  saveText: {
+    color: ritmaTheme.colors.textOnLime,
+    fontWeight: '800',
+  },
 });
