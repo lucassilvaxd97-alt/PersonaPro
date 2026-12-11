@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "mobile",
-    "slug": "mobile",
+    "name": "ritma.",
+    "slug": "ritma",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -10,7 +10,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#F7F8F5"
     },
     "ios": {
       "supportsTablet": true
@@ -18,19 +18,18 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#F7F8F5"
       },
       "edgeToEdgeEnabled": true
     },
     "web": {
       "favicon": "./assets/favicon.png",
       "bundler": "metro",
-      "name": "IRONPRO",
-      "shortName": "IRONPRO",
-      "themeColor": "#000000",
-      "backgroundColor": "#000000",
-      "display": "standalone" 
-    
+      "name": "ritma.",
+      "shortName": "ritma.",
+      "themeColor": "#14291D",
+      "backgroundColor": "#F7F8F5",
+      "display": "standalone"
     }
   }
 }

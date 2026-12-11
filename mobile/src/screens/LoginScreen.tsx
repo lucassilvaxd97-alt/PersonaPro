@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,11 +10,132 @@ import {
   StatusBar,
   Alert,
   ActivityIndicator,
+  Animated,
+  Easing,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Svg, { Path, Circle } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
+
+const AnimatedPath = Animated.createAnimatedComponent(Path);
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+
+function RitmaLoginLogo() {
+  const strokeAnim1 = useRef(new Animated.Value(0)).current;
+  const strokeAnim2 = useRef(new Animated.Value(0)).current;
+  const dotScaleAnim = useRef(new Animated.Value(0)).current;
+  const pulseAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.sequence([
+      Animated.timing(strokeAnim1, {
+        toValue: 1,
+        duration: 700,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+      Animated.parallel([
+        Animated.timing(strokeAnim2, {
+          toValue: 1,
+          duration: 450,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }),
+        Animated.spring(dotScaleAnim, {
+          toValue: 1,
+          friction: 5,
+          tension: 60,
+          useNativeDriver: false,
+        }),
+      ]),
+    ]).start();
+
+    Animated.loop(
+      Animated.timing(pulseAnim, {
+        toValue: 1,
+        duration: 2000,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false,
+      })
+    ).start();
+  }, []);
+
+  const dashOffset1 = strokeAnim1.interpolate({
+    inputRange: [0, 1],
+    outputRange: [110, 0],
+  });
+
+  const dashOffset2 = strokeAnim2.interpolate({
+    inputRange: [0, 1],
+    outputRange: [65, 0],
+  });
+
+  const pulseRadius = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [30, 44],
+  });
+
+  const pulseOpacity = pulseAnim.interpolate({
+    inputRange: [0, 0.5, 1],
+    outputRange: [0.35, 0.14, 0],
+  });
+
+  return (
+    <View style={styles.logoSvgWrapper}>
+      <Svg width={92} height={92} viewBox="0 0 116 116" fill="none">
+        {/* Pulso suave ao redor do emblema */}
+        <AnimatedCircle
+          cx={58}
+          cy={58}
+          r={pulseRadius}
+          stroke={ritmaTheme.colors.forest}
+          strokeWidth={1.5}
+          strokeOpacity={pulseOpacity}
+        />
+
+        {/* Emblema circular verde-floresta */}
+        <Circle
+          cx={58}
+          cy={58}
+          r={42}
+          fill={ritmaTheme.colors.forest}
+        />
+
+        {/* Traço 1: Haste principal do "r" */}
+        <AnimatedPath
+          d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
+          stroke={ritmaTheme.colors.lime}
+          strokeWidth={10.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeDasharray={110}
+          strokeDashoffset={dashOffset1}
+        />
+
+        {/* Traço 2: Curva de impulso */}
+        <AnimatedPath
+          d="M46 63C54.5 63 59.5 57.2 63 48.5"
+          stroke={ritmaTheme.colors.lime}
+          strokeWidth={9}
+          strokeLinecap="round"
+          strokeDasharray={65}
+          strokeDashoffset={dashOffset2}
+        />
+
+        {/* Ponto de cadência */}
+        <AnimatedCircle
+          cx={75}
+          cy={68}
+          r={5}
+          fill={ritmaTheme.colors.background}
+          scale={dotScaleAnim}
+        />
+      </Svg>
+    </View>
+  );
+}
 
 export default function LoginScreen({ navigation }: any) {
   const [email, setEmail] = useState('');
@@ -22,11 +143,19 @@ export default function LoginScreen({ navigation }: any) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const showMessage = (title: string, message: string) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
+
   const handleLogin = async () => {
     const cleanEmail = email.trim().toLowerCase();
 
     if (!cleanEmail || !password) {
-      Alert.alert('Campos Vazios', 'Por favor, digite seu e-mail e senha.');
+      showMessage('Campos Vazios', 'Por favor, digite seu e-mail e senha.');
       return;
     }
 
@@ -40,7 +169,7 @@ export default function LoginScreen({ navigation }: any) {
 
       if (error || !data.user) {
         setLoading(false);
-        Alert.alert('Erro no Login', 'E-mail ou senha incorretos.');
+        showMessage('Erro no Login', 'E-mail ou senha incorretos.');
         return;
       }
 
@@ -52,7 +181,7 @@ export default function LoginScreen({ navigation }: any) {
 
       if (profileError) {
         setLoading(false);
-        Alert.alert(
+        showMessage(
           'Perfil não encontrado',
           'Sua conta foi autenticada, mas o perfil ainda não foi inicializado.'
         );
@@ -63,7 +192,7 @@ export default function LoginScreen({ navigation }: any) {
       navigation.replace('MainTabs');
     } catch (e) {
       setLoading(false);
-      Alert.alert('Erro Inesperado', 'Não foi possível conectar ao servidor. Tente novamente.');
+      showMessage('Erro Inesperado', 'Não foi possível conectar ao servidor. Tente novamente.');
       console.error(e);
     }
   };
@@ -77,11 +206,9 @@ export default function LoginScreen({ navigation }: any) {
         style={styles.keyboardView}
       >
         <View style={styles.content}>
-          {/* 1. IDENTIDADE RITMA. */}
+          {/* 1. IDENTIDADE RITMA. COM LOGO DESENHADO */}
           <View style={styles.logoArea}>
-            <View style={styles.logoBox}>
-              <Ionicons name="flash" size={32} color={ritmaTheme.colors.lime} />
-            </View>
+            <RitmaLoginLogo />
             <Text style={styles.appName}>ritma.</Text>
             <Text style={styles.tagline}>Treino e alimentação no seu ritmo.</Text>
           </View>
@@ -196,23 +323,18 @@ const styles = StyleSheet.create({
   // LOGO
   logoArea: {
     alignItems: 'center',
-    marginBottom: 36,
+    marginBottom: 32,
   },
-  logoBox: {
-    width: 68,
-    height: 68,
-    borderRadius: 20,
-    backgroundColor: ritmaTheme.colors.forest,
-    justifyContent: 'center',
+  logoSvgWrapper: {
+    marginBottom: 4,
     alignItems: 'center',
-    marginBottom: 14,
-    ...ritmaTheme.shadows.forestHero,
+    justifyContent: 'center',
   },
   appName: {
-    fontSize: 34,
+    fontSize: 36,
     fontWeight: '900',
     color: ritmaTheme.colors.textPrimary,
-    letterSpacing: -1,
+    letterSpacing: -1.2,
   },
   tagline: {
     color: ritmaTheme.colors.textSecondary,

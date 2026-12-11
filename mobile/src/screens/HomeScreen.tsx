@@ -11,6 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import Svg, { Path, Circle } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
 
@@ -36,6 +37,28 @@ const MONTH_LABELS = [
   'NOVEMBRO',
   'DEZEMBRO',
 ];
+
+function RitmaHeaderLogo() {
+  return (
+    <Svg width={32} height={32} viewBox="0 0 116 116" fill="none">
+      <Circle cx={58} cy={58} r={52} fill={ritmaTheme.colors.forest} />
+      <Path
+        d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={11}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M46 63C54.5 63 59.5 57.2 63 48.5"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={9.5}
+        strokeLinecap="round"
+      />
+      <Circle cx={75} cy={68} r={5.5} fill={ritmaTheme.colors.background} />
+    </Svg>
+  );
+}
 
 export default function HomeScreen() {
   const navigation = useNavigation<any>();
@@ -78,7 +101,13 @@ export default function HomeScreen() {
     monday.setDate(now.getDate() + diffToMonday);
 
     const todayStr = now.toISOString().split('T')[0];
-    const header = `${WEEK_LABELS[dayOfWeek] === 'SÁB' ? 'SÁBADO' : WEEK_LABELS[dayOfWeek] === 'DOM' ? 'DOMINGO' : `${WEEK_LABELS[dayOfWeek]}-FEIRA`}, ${now.getDate()} DE ${MONTH_LABELS[now.getMonth()]}`;
+    const header = `${
+      WEEK_LABELS[dayOfWeek] === 'SÁB'
+        ? 'SÁBADO'
+        : WEEK_LABELS[dayOfWeek] === 'DOM'
+          ? 'DOMINGO'
+          : `${WEEK_LABELS[dayOfWeek]}-FEIRA`
+    }, ${now.getDate()} DE ${MONTH_LABELS[now.getMonth()]}`;
 
     const days: WeekDayItem[] = Array.from({ length: 7 }).map((_, idx) => {
       const d = new Date(monday);
@@ -235,9 +264,7 @@ export default function HomeScreen() {
       {/* TOP BAR EDITORIAL: LOGO RITMA. + BOTÃO DE PERFIL */}
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
-          <View style={styles.brandMark}>
-            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
-          </View>
+          <RitmaHeaderLogo />
           <Text style={styles.brandText}>ritma.</Text>
         </View>
 
@@ -446,14 +473,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  brandMark: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.forest,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   brandText: {
     fontSize: 22,

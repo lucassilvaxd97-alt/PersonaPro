@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -11,11 +11,88 @@ import {
   Alert,
   ActivityIndicator,
   ScrollView,
+  Animated,
+  Easing,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Svg, { Path, Circle } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
+
+const AnimatedPath = Animated.createAnimatedComponent(Path);
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+
+function RitmaSignUpLogo() {
+  const strokeAnim1 = useRef(new Animated.Value(0)).current;
+  const strokeAnim2 = useRef(new Animated.Value(0)).current;
+  const dotScaleAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.sequence([
+      Animated.timing(strokeAnim1, {
+        toValue: 1,
+        duration: 600,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+      Animated.parallel([
+        Animated.timing(strokeAnim2, {
+          toValue: 1,
+          duration: 400,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }),
+        Animated.spring(dotScaleAnim, {
+          toValue: 1,
+          friction: 5,
+          tension: 60,
+          useNativeDriver: false,
+        }),
+      ]),
+    ]).start();
+  }, []);
+
+  const dashOffset1 = strokeAnim1.interpolate({
+    inputRange: [0, 1],
+    outputRange: [110, 0],
+  });
+
+  const dashOffset2 = strokeAnim2.interpolate({
+    inputRange: [0, 1],
+    outputRange: [65, 0],
+  });
+
+  return (
+    <Svg width={32} height={32} viewBox="0 0 116 116" fill="none">
+      <Circle cx={58} cy={58} r={52} fill={ritmaTheme.colors.forest} />
+      <AnimatedPath
+        d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={11}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeDasharray={110}
+        strokeDashoffset={dashOffset1}
+      />
+      <AnimatedPath
+        d="M46 63C54.5 63 59.5 57.2 63 48.5"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={9.5}
+        strokeLinecap="round"
+        strokeDasharray={65}
+        strokeDashoffset={dashOffset2}
+      />
+      <AnimatedCircle
+        cx={75}
+        cy={68}
+        r={5.5}
+        fill={ritmaTheme.colors.background}
+        scale={dotScaleAnim}
+      />
+    </Svg>
+  );
+}
 
 export default function SignUpScreen({ navigation }: any) {
   const [name, setName] = useState('');
@@ -107,9 +184,7 @@ export default function SignUpScreen({ navigation }: any) {
               </TouchableOpacity>
 
               <View style={styles.brandRow}>
-                <View style={styles.brandMark}>
-                  <Ionicons name="flash" size={14} color={ritmaTheme.colors.lime} />
-                </View>
+                <RitmaSignUpLogo />
                 <Text style={styles.brandText}>ritma.</Text>
               </View>
             </View>
@@ -277,18 +352,10 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-  },
-  brandMark: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    backgroundColor: ritmaTheme.colors.forest,
-    justifyContent: 'center',
-    alignItems: 'center',
+    gap: 8,
   },
   brandText: {
-    fontSize: 20,
+    fontSize: 21,
     fontWeight: '900',
     color: ritmaTheme.colors.textPrimary,
     letterSpacing: -0.5,
