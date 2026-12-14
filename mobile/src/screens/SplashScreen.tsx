@@ -7,31 +7,53 @@ import {
   StatusBar,
   TouchableOpacity,
   Dimensions,
+  ImageBackground,
   Easing,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path, Circle } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
 
-const { width, height } = Dimensions.get('window');
+const { width } = Dimensions.get('window');
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
-interface AnimatedRitmaLogoProps {
-  strokeAnim1: Animated.Value;
-  strokeAnim2: Animated.Value;
-  dotScaleAnim: Animated.Value;
-  pulseAnim: Animated.Value;
-}
+const HERO_IMAGE = require('../assets/ritma-hero.jpeg');
 
-function AnimatedRitmaLogo({
-  strokeAnim1,
-  strokeAnim2,
-  dotScaleAnim,
-  pulseAnim,
-}: AnimatedRitmaLogoProps) {
+function RitmaTopBrand() {
+  const strokeAnim1 = useRef(new Animated.Value(0)).current;
+  const strokeAnim2 = useRef(new Animated.Value(0)).current;
+  const dotScaleAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.sequence([
+      Animated.timing(strokeAnim1, {
+        toValue: 1,
+        duration: 700,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+      Animated.parallel([
+        Animated.timing(strokeAnim2, {
+          toValue: 1,
+          duration: 450,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }),
+        Animated.spring(dotScaleAnim, {
+          toValue: 1,
+          friction: 5,
+          tension: 60,
+          useNativeDriver: false,
+        }),
+      ]),
+    ]).start();
+  }, []);
+
   const dashOffset1 = strokeAnim1.interpolate({
     inputRange: [0, 1],
     outputRange: [110, 0],
@@ -42,175 +64,116 @@ function AnimatedRitmaLogo({
     outputRange: [65, 0],
   });
 
-  const pulseRadius = pulseAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [34, 54],
-  });
-
-  const pulseOpacity = pulseAnim.interpolate({
-    inputRange: [0, 0.5, 1],
-    outputRange: [0.35, 0.14, 0],
-  });
-
   return (
-    <View style={styles.logoContainer}>
-      <Svg width={116} height={116} viewBox="0 0 116 116" fill="none">
-        {/* Anel de pulso expansivo */}
-        <AnimatedCircle
-          cx={58}
-          cy={58}
-          r={pulseRadius}
-          stroke={ritmaTheme.colors.lime}
-          strokeWidth={1.5}
-          strokeOpacity={pulseOpacity}
-        />
-
-        {/* Base circular sutil */}
+    <View style={styles.topBrandRow}>
+      <Svg width={34} height={34} viewBox="0 0 116 116" fill="none">
         <Circle
           cx={58}
           cy={58}
-          r={42}
-          fill={ritmaTheme.colors.forestElevated}
-          stroke="rgba(212, 250, 112, 0.22)"
-          strokeWidth={1.5}
+          r={52}
+          fill={ritmaTheme.colors.forest}
+          stroke="rgba(212, 250, 112, 0.25)"
+          strokeWidth={2}
         />
-
-        {/* Traço 1: Haste inclinada do "r" desenhando em tempo real */}
         <AnimatedPath
           d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
           stroke={ritmaTheme.colors.lime}
-          strokeWidth={10.5}
+          strokeWidth={11}
           strokeLinecap="round"
           strokeLinejoin="round"
           strokeDasharray={110}
           strokeDashoffset={dashOffset1}
         />
-
-        {/* Traço 2: Curva de impulso inferior */}
         <AnimatedPath
           d="M46 63C54.5 63 59.5 57.2 63 48.5"
           stroke={ritmaTheme.colors.lime}
-          strokeWidth={9}
+          strokeWidth={9.5}
           strokeLinecap="round"
           strokeDasharray={65}
           strokeDashoffset={dashOffset2}
         />
-
-        {/* Ponto de cadência */}
         <AnimatedCircle
           cx={75}
           cy={68}
-          r={5}
+          r={5.5}
           fill={ritmaTheme.colors.background}
           scale={dotScaleAnim}
         />
       </Svg>
+      <Text style={styles.topBrandText}>ritma.</Text>
     </View>
   );
 }
 
 export default function SplashScreen({ navigation }: any) {
   const [targetRoute, setTargetRoute] = useState<'MainTabs' | 'Login' | null>(null);
-  const [percent, setPercent] = useState(0);
 
-  // Animações de desenho do logo
-  const strokeAnim1 = useRef(new Animated.Value(0)).current;
-  const strokeAnim2 = useRef(new Animated.Value(0)).current;
-  const dotScaleAnim = useRef(new Animated.Value(0)).current;
-  const pulseAnim = useRef(new Animated.Value(0)).current;
-
-  // Animações de texto e barra de progresso
-  const textFadeAnim = useRef(new Animated.Value(0)).current;
-  const textSlideAnim = useRef(new Animated.Value(12)).current;
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const slideUpAnim = useRef(new Animated.Value(18)).current;
   const barAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     let isMounted = true;
+    let navigated = false;
 
-    // Atualiza porcentagem visual acompanhando a barra
-    const listenerId = barAnim.addListener(({ value }) => {
-      if (isMounted) {
-        setPercent(Math.round(value * 100));
-      }
-    });
+    const goTo = (route: 'MainTabs' | 'Login') => {
+      if (!isMounted || navigated) return;
+      navigated = true;
+      setTargetRoute(route);
+      navigation.replace(route);
+    };
 
-    // 1. Sequência de desenho do símbolo + entrada da tipografia
-    Animated.sequence([
-      Animated.timing(strokeAnim1, {
+    Animated.parallel([
+      Animated.timing(fadeAnim, {
         toValue: 1,
         duration: 850,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: false,
+        useNativeDriver: true,
       }),
-      Animated.parallel([
-        Animated.timing(strokeAnim2, {
-          toValue: 1,
-          duration: 550,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: false,
-        }),
-        Animated.spring(dotScaleAnim, {
-          toValue: 1,
-          friction: 5,
-          tension: 60,
-          useNativeDriver: false,
-        }),
-        Animated.timing(textFadeAnim, {
-          toValue: 1,
-          duration: 500,
-          useNativeDriver: true,
-        }),
-        Animated.spring(textSlideAnim, {
-          toValue: 0,
-          friction: 7,
-          tension: 45,
-          useNativeDriver: true,
-        }),
-      ]),
+      Animated.spring(slideUpAnim, {
+        toValue: 0,
+        friction: 7,
+        tension: 42,
+        useNativeDriver: true,
+      }),
     ]).start();
 
-    // 2. Pulso contínuo ao redor do símbolo
-    Animated.loop(
-      Animated.timing(pulseAnim, {
-        toValue: 1,
-        duration: 1800,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: false,
-      })
-    ).start();
-
-    // 3. Progresso de carregamento (2.5s)
     Animated.timing(barAnim, {
       toValue: 1,
-      duration: 2500,
+      duration: 2400,
       easing: Easing.inOut(Easing.cubic),
       useNativeDriver: false,
     }).start();
 
-    // 4. Verificação de sessão no Supabase
-    const checkSessionAndNavigate = async () => {
-      const minDelay = new Promise(resolve => setTimeout(resolve, 2600));
-
-      const sessionCheck = supabase.auth
-        .getSession()
-        .then(({ data }) => (data.session ? 'MainTabs' : 'Login'))
-        .catch(() => 'Login');
-
-      const [, destination] = await Promise.all([minDelay, sessionCheck]);
-
-      if (isMounted) {
-        setTargetRoute(destination as 'MainTabs' | 'Login');
-        navigation.replace(destination);
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) {
+        goTo('MainTabs');
       }
+    });
+
+    const checkSessionAndNavigate = async () => {
+      const hasOAuthParams =
+        Platform.OS === 'web' &&
+        typeof window !== 'undefined' &&
+        (window.location.hash.includes('access_token') ||
+          window.location.search.includes('code=') ||
+          window.location.search.includes('error') ||
+          window.location.hash.includes('error'));
+
+      // Se houver retorno OAuth na URL, dá tempo extra para o Supabase concluir a troca
+      const waitMs = hasOAuthParams ? 4000 : 2500;
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+
+      const { data } = await supabase.auth.getSession();
+      goTo(data.session ? 'MainTabs' : 'Login');
     };
 
     checkSessionAndNavigate();
 
     return () => {
       isMounted = false;
-      barAnim.removeListener(listenerId);
+      authListener.subscription.unsubscribe();
     };
-  }, []);
+  }, [navigation]);
 
   const handlePress = () => {
     if (targetRoute) {
@@ -218,182 +181,197 @@ export default function SplashScreen({ navigation }: any) {
     }
   };
 
-  const widthInterpolated = barAnim.interpolate({
+  const progressWidth = barAnim.interpolate({
     inputRange: [0, 1],
     outputRange: ['0%', '100%'],
   });
 
-  const getStatusLabel = () => {
-    if (percent < 35) return 'Sincronizando treinos...';
-    if (percent < 75) return 'Preparando nutrição e metas...';
-    if (percent < 100) return 'Ajustando seu ritmo...';
-    return 'Tudo pronto';
-  };
-
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor={ritmaTheme.colors.forest} />
+    <View style={styles.root}>
+      <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
 
-      {/* FAIXAS DIAGONAIS SUTIS DE FUNDO */}
-      <View pointerEvents="none" style={styles.stripesContainer}>
-        <View style={[styles.diagonalStripe, styles.stripeOne]} />
-        <View style={[styles.diagonalStripe, styles.stripeTwo]} />
-      </View>
+      <ImageBackground
+        source={HERO_IMAGE}
+        style={styles.backgroundImage}
+        resizeMode="cover"
+      >
+        <LinearGradient
+          colors={[
+            'rgba(20, 41, 29, 0.52)',
+            'rgba(20, 41, 29, 0.68)',
+            'rgba(20, 41, 29, 0.96)',
+            ritmaTheme.colors.forest,
+          ]}
+          locations={[0, 0.45, 0.78, 1]}
+          style={styles.gradientOverlay}
+        >
+          <SafeAreaView style={styles.safeArea}>
+            <TouchableOpacity
+              activeOpacity={1}
+              onPress={handlePress}
+              style={styles.touchableContainer}
+            >
+              {/* TOPO ESQUERDO: LOGO RITMA. */}
+              <View style={styles.headerRow}>
+                <RitmaTopBrand />
+              </View>
 
-      <TouchableOpacity activeOpacity={1} onPress={handlePress} style={styles.touchableArea}>
-        {/* ÁREA CENTRAL: SÍMBOLO DESENHANDO + MARCA */}
-        <View style={styles.centerSection}>
-          <AnimatedRitmaLogo
-            strokeAnim1={strokeAnim1}
-            strokeAnim2={strokeAnim2}
-            dotScaleAnim={dotScaleAnim}
-            pulseAnim={pulseAnim}
-          />
+              {/* BASE: CHAMADA EDITORIAL + BARRA DE PROGRESSO */}
+              <View style={styles.bottomContent}>
+                <Animated.View
+                  style={[
+                    styles.copyBlock,
+                    {
+                      opacity: fadeAnim,
+                      transform: [{ translateY: slideUpAnim }],
+                    },
+                  ]}
+                >
+                  <Text style={styles.kicker}>MOVIMENTO QUE CABE NA VIDA REAL</Text>
+                  <Text style={styles.headline}>
+                    Seu próximo{'\n'}passo começa aqui.
+                  </Text>
+                  <Text style={styles.subheadline}>
+                    Treino e alimentação que acompanham o seu ritmo, todos os dias.
+                  </Text>
+                </Animated.View>
 
-          <Animated.View
-            style={[
-              styles.wordmarkWrapper,
-              {
-                opacity: textFadeAnim,
-                transform: [{ translateY: textSlideAnim }],
-              },
-            ]}
-          >
-            <Text style={styles.brandName}>ritma.</Text>
-            <Text style={styles.tagline}>Treino e alimentação no seu ritmo.</Text>
-          </Animated.View>
-        </View>
+                {/* INDICADOR DE CARREGAMENTO */}
+                <View style={styles.loaderSection}>
+                  <Text style={styles.loaderLabel}>
+                    {targetRoute ? 'ABRINDO SEU ESPAÇO' : 'PREPARANDO SEU ESPAÇO'}
+                  </Text>
 
-        {/* CARD DE CARREGAMENTO EDITORIAL */}
-        <View style={styles.loadingCard}>
-          <View style={styles.loadingHeaderRow}>
-            <View style={styles.statusDotRow}>
-              <View style={styles.liveDot} />
-              <Text style={styles.loadingStatusText}>{getStatusLabel()}</Text>
-            </View>
-            <Text style={styles.percentText}>{percent}%</Text>
-          </View>
+                  <View style={styles.progressTrack}>
+                    <Animated.View
+                      style={[styles.progressFill, { width: progressWidth }]}
+                    >
+                      <View style={styles.progressKnob} />
+                    </Animated.View>
+                  </View>
 
-          <View style={styles.progressBarBg}>
-            <Animated.View style={[styles.progressBarFill, { width: widthInterpolated }]} />
-          </View>
-        </View>
-      </TouchableOpacity>
-    </SafeAreaView>
+                  <Text style={styles.pillarsText}>
+                    TREINO  •  NUTRIÇÃO  •  EVOLUÇÃO
+                  </Text>
+                </View>
+              </View>
+            </TouchableOpacity>
+          </SafeAreaView>
+        </LinearGradient>
+      </ImageBackground>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
     backgroundColor: ritmaTheme.colors.forest,
-    overflow: 'hidden',
   },
-
-  // FAIXAS DIAGONAIS DECORATIVAS
-  stripesContainer: {
-    ...StyleSheet.absoluteFillObject,
-    overflow: 'hidden',
+  backgroundImage: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
   },
-  diagonalStripe: {
-    position: 'absolute',
-    top: -height * 0.15,
-    width: 48,
-    height: height * 1.4,
-    backgroundColor: ritmaTheme.colors.forestElevated,
-    opacity: 0.55,
-    transform: [{ rotate: '22deg' }],
+  gradientOverlay: {
+    flex: 1,
   },
-  stripeOne: {
-    right: width * 0.18,
+  safeArea: {
+    flex: 1,
   },
-  stripeTwo: {
-    right: -10,
-  },
-
-  touchableArea: {
+  touchableContainer: {
     flex: 1,
     width,
     justifyContent: 'space-between',
     paddingHorizontal: 28,
-    paddingTop: 40,
-    paddingBottom: 36,
+    paddingTop: 14,
+    paddingBottom: 28,
   },
 
-  // CENTRO
-  centerSection: {
-    flex: 1,
-    justifyContent: 'center',
+  // TOP BRAND
+  headerRow: {
+    flexDirection: 'row',
     alignItems: 'center',
   },
-  logoContainer: {
-    marginBottom: 12,
+  topBrandRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 10,
   },
-  wordmarkWrapper: {
-    alignItems: 'center',
-  },
-  brandName: {
-    fontSize: 54,
+  topBrandText: {
+    fontSize: 24,
     fontWeight: '900',
     color: ritmaTheme.colors.background,
-    letterSpacing: -2,
-    lineHeight: 58,
-  },
-  tagline: {
-    color: ritmaTheme.colors.lime,
-    fontSize: 15,
-    fontWeight: '600',
-    marginTop: 6,
-    letterSpacing: -0.2,
+    letterSpacing: -0.6,
   },
 
-  // CARD DE CARREGAMENTO INFERIOR
-  loadingCard: {
-    backgroundColor: 'rgba(29, 58, 41, 0.85)',
-    borderRadius: ritmaTheme.radius.lg,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: 'rgba(212, 250, 112, 0.18)',
+  // BOTTOM COPY & LOADER
+  bottomContent: {
+    width: '100%',
   },
-  loadingHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  copyBlock: {
+    marginBottom: 34,
+  },
+  kicker: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: ritmaTheme.colors.lime,
+    letterSpacing: 1.1,
+    marginBottom: 10,
+  },
+  headline: {
+    fontSize: 38,
+    fontWeight: '900',
+    color: ritmaTheme.colors.background,
+    lineHeight: 42,
+    letterSpacing: -1,
     marginBottom: 12,
   },
-  statusDotRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  subheadline: {
+    fontSize: 15,
+    color: ritmaTheme.colors.textOnForestMuted,
+    lineHeight: 22,
+    maxWidth: '92%',
   },
-  liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: ritmaTheme.colors.lime,
-  },
-  loadingStatusText: {
-    color: ritmaTheme.colors.textOnForest,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  percentText: {
-    color: ritmaTheme.colors.lime,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  progressBarBg: {
+
+  // LOADER
+  loaderSection: {
     width: '100%',
-    height: 6,
-    backgroundColor: ritmaTheme.colors.forest,
-    borderRadius: ritmaTheme.radius.pill,
-    overflow: 'hidden',
   },
-  progressBarFill: {
+  loaderLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textOnForestMuted,
+    letterSpacing: 1.4,
+    marginBottom: 10,
+  },
+  progressTrack: {
+    width: '100%',
+    height: 3,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    borderRadius: 2,
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  progressFill: {
     height: '100%',
     backgroundColor: ritmaTheme.colors.lime,
-    borderRadius: ritmaTheme.radius.pill,
+    borderRadius: 2,
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  progressKnob: {
+    position: 'absolute',
+    right: -3,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: ritmaTheme.colors.lime,
+  },
+  pillarsText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: 'rgba(247, 248, 245, 0.5)',
+    letterSpacing: 1.5,
   },
 });

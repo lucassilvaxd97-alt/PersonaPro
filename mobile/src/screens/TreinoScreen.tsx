@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -18,8 +18,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import YoutubePlayer from 'react-native-youtube-iframe';
 import { useFocusEffect } from '@react-navigation/native';
+import Svg, { Path, Circle, Polygon } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
+import { RitmaAmbientBackground } from '../components/RitmaAmbientBackground';
 
 const { width, height } = Dimensions.get('window');
 
@@ -46,6 +48,45 @@ interface WorkoutPlan {
   exercises: ExerciseItem[];
 }
 
+function getLocalDateKey(date: Date = new Date()): string {
+  const offsetMs = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - offsetMs).toISOString().split('T')[0];
+}
+
+function RitmaHeaderLogo() {
+  return (
+    <Svg width={34} height={34} viewBox="0 0 116 116" fill="none">
+      <Circle cx={58} cy={58} r={52} fill={ritmaTheme.colors.forest} />
+      <Path
+        d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={11}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M46 63C54.5 63 59.5 57.2 63 48.5"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={9.5}
+        strokeLinecap="round"
+      />
+      <Circle cx={75} cy={68} r={5.5} fill="#F3F6F1" />
+    </Svg>
+  );
+}
+
+function HeroDiagonalStripes() {
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Svg width="100%" height="100%" viewBox="0 0 340 200" preserveAspectRatio="none">
+        <Polygon points="235,0 265,0 185,200 155,200" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="285,0 315,0 235,200 205,200" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="335,0 365,0 285,200 255,200" fill="rgba(255, 255, 255, 0.03)" />
+      </Svg>
+    </View>
+  );
+}
+
 export default function TreinoScreen({ navigation }: any) {
   const [loading, setLoading] = useState(true);
   const [savingWorkout, setSavingWorkout] = useState(false);
@@ -66,6 +107,17 @@ export default function TreinoScreen({ navigation }: any) {
   const [currentVideoId, setCurrentVideoId] = useState<string>('');
   const [playing, setPlaying] = useState(false);
 
+  // --- DEBOUNCE PARA SALVAR CARGA NO BANCO ---
+  const weightTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  const showFeedback = (title: string, message: string) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
+
   const extractYoutubeId = (urlOrId?: string | null): string => {
     if (!urlOrId) return '';
     const trimmed = urlOrId.trim();
@@ -74,7 +126,7 @@ export default function TreinoScreen({ navigation }: any) {
     return match ? match[1] : trimmed;
   };
 
-  const fetchWorkouts = async () => {
+  const fetchWorkouts = useCallback(async () => {
     try {
       const {
         data: { user },
@@ -130,7 +182,10 @@ export default function TreinoScreen({ navigation }: any) {
             musculo: ex.muscle_group || 'Geral',
             series: ex.sets || 3,
             reps: ex.reps || '10-12',
-            carga: ex.target_weight_kg ? String(ex.target_weight_kg) : '',
+            carga:
+              ex.target_weight_kg !== null && ex.target_weight_kg !== undefined
+                ? String(ex.target_weight_kg)
+                : '',
             descanso: ex.rest_seconds || 60,
             obs: ex.notes || '',
             videoId: extractYoutubeId(ex.video_url),
@@ -139,7 +194,21 @@ export default function TreinoScreen({ navigation }: any) {
         };
       });
 
-      setWorkoutsList(formatted);
+      setWorkoutsList(prevList => {
+        const doneMap = new Map<string, boolean>();
+        prevList.forEach(plan =>
+          plan.exercises.forEach(ex => doneMap.set(ex.id, ex.concluido))
+        );
+
+        return formatted.map(plan => ({
+          ...plan,
+          exercises: plan.exercises.map(ex => ({
+            ...ex,
+            concluido: doneMap.get(ex.id) ?? false,
+          })),
+        }));
+      });
+
       if (formatted.length > 0) {
         setSelectedWorkoutId(prev =>
           prev && formatted.some(item => item.id === prev) ? prev : formatted[0].id
@@ -152,13 +221,19 @@ export default function TreinoScreen({ navigation }: any) {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
       fetchWorkouts();
-    }, [])
+    }, [fetchWorkouts])
   );
+
+  useEffect(() => {
+    return () => {
+      Object.values(weightTimersRef.current).forEach(clearTimeout);
+    };
+  }, []);
 
   // --- CRONÔMETRO DO TREINO ---
   useEffect(() => {
@@ -207,6 +282,7 @@ export default function TreinoScreen({ navigation }: any) {
 
   const activeWorkout = workoutsList.find(w => w.id === selectedWorkoutId) || null;
   const exerciciosAtuais = activeWorkout?.exercises || [];
+  const completedCount = exerciciosAtuais.filter(ex => ex.concluido).length;
 
   const toggleConcluido = (exerciseId: string) => {
     Keyboard.dismiss();
@@ -239,11 +315,25 @@ export default function TreinoScreen({ navigation }: any) {
         };
       })
     );
+
+    if (weightTimersRef.current[exerciseId]) {
+      clearTimeout(weightTimersRef.current[exerciseId]);
+    }
+
+    weightTimersRef.current[exerciseId] = setTimeout(async () => {
+      const numericWeight = parseFloat(novaCarga.replace(',', '.'));
+      await supabase
+        .from('workout_exercises')
+        .update({
+          target_weight_kg: !isNaN(numericWeight) && numericWeight >= 0 ? numericWeight : null,
+        })
+        .eq('id', exerciseId);
+    }, 600);
   };
 
   const openVideo = (videoId: string) => {
     if (!videoId) {
-      Alert.alert('Vídeo indisponível', 'Este exercício ainda não possui demonstração vinculada.');
+      showFeedback('Vídeo indisponível', 'Este exercício ainda não possui demonstração vinculada.');
       return;
     }
     setCurrentVideoId(videoId);
@@ -257,14 +347,14 @@ export default function TreinoScreen({ navigation }: any) {
   };
 
   const finalizarTreino = async () => {
-    if (!activeWorkout) return;
+    if (!activeWorkout || savingWorkout) return;
     setSavingWorkout(true);
 
     try {
       const {
         data: { user },
       } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) throw new Error('Usuário não autenticado');
 
       let volumeTotal = 0;
       exerciciosAtuais.forEach(ex => {
@@ -278,36 +368,36 @@ export default function TreinoScreen({ navigation }: any) {
       const durationMinutes = Math.max(1, Math.round(elapsedTime / 60));
       const xpEarned = 100;
 
-      // 1. Grava o histórico no novo banco (workout_logs)
       const { error: logError } = await supabase.from('workout_logs').insert({
         user_id: user.id,
         workout_id: activeWorkout.id,
         workout_title: activeWorkout.title,
         duration_minutes: durationMinutes,
-        total_volume_kg: volumeTotal,
+        total_volume_kg: Math.round(volumeTotal * 100) / 100,
         xp_earned: xpEarned,
       });
 
       if (logError) throw logError;
 
-      // 2. Atualiza XP e última data de treino no perfil
-      const todayIso = new Date().toISOString().split('T')[0];
+      const todayKey = getLocalDateKey();
       const { data: profile } = await supabase
         .from('profiles')
         .select('xp, streak_days, last_workout_date')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
 
       if (profile) {
-        const alreadyTrainedToday = profile.last_workout_date === todayIso;
-        const newStreak = alreadyTrainedToday ? profile.streak_days : (profile.streak_days || 0) + 1;
+        const alreadyTrainedToday = profile.last_workout_date === todayKey;
+        const newStreak = alreadyTrainedToday
+          ? profile.streak_days || 1
+          : (profile.streak_days || 0) + 1;
 
         await supabase
           .from('profiles')
           .update({
             xp: (profile.xp || 0) + xpEarned,
             streak_days: newStreak,
-            last_workout_date: todayIso,
+            last_workout_date: todayKey,
             updated_at: new Date().toISOString(),
           })
           .eq('id', user.id);
@@ -317,9 +407,16 @@ export default function TreinoScreen({ navigation }: any) {
         titulo: activeWorkout.title,
         musculos: activeWorkout.focusMuscle,
         tempo: formatElapsed(elapsedTime),
-        volume: volumeTotal > 0 ? `${volumeTotal} kg` : 'N/A',
+        volume: volumeTotal > 0 ? `${Math.round(volumeTotal)} kg` : 'N/A',
       };
 
+      setWorkoutsList(prev =>
+        prev.map(w =>
+          w.id === activeWorkout.id
+            ? { ...w, exercises: w.exercises.map(ex => ({ ...ex, concluido: false })) }
+            : w
+        )
+      );
       setTimerRunning(false);
       setModoTreinoVisible(false);
       setElapsedTime(0);
@@ -327,7 +424,7 @@ export default function TreinoScreen({ navigation }: any) {
       if (Platform.OS === 'web') {
         navigation.navigate('ResumoTreino', { treino: dadosTreino });
       } else {
-        Alert.alert('Treino concluído!', 'Seu progresso e XP foram registrados.', [
+        Alert.alert('Treino concluído!', 'Seu progresso e +100 XP foram registrados.', [
           {
             text: 'Ver resumo',
             onPress: () => navigation.navigate('ResumoTreino', { treino: dadosTreino }),
@@ -336,7 +433,7 @@ export default function TreinoScreen({ navigation }: any) {
       }
     } catch (error) {
       console.log('Erro ao finalizar treino:', error);
-      Alert.alert('Erro', 'Não foi possível salvar a conclusão do treino.');
+      showFeedback('Erro', 'Não foi possível salvar a conclusão do treino.');
     } finally {
       setSavingWorkout(false);
     }
@@ -345,6 +442,7 @@ export default function TreinoScreen({ navigation }: any) {
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
+        <RitmaAmbientBackground />
         <ActivityIndicator size="large" color={ritmaTheme.colors.forest} />
       </View>
     );
@@ -352,30 +450,33 @@ export default function TreinoScreen({ navigation }: any) {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+      <StatusBar barStyle="dark-content" backgroundColor="#F3F6F1" />
+      <RitmaAmbientBackground />
 
       {/* TOP BAR EDITORIAL RITMA. */}
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
-          <View style={styles.brandMark}>
-            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
-          </View>
+          <RitmaHeaderLogo />
           <Text style={styles.brandText}>ritma.</Text>
         </View>
 
         <View style={styles.topRightRow}>
           {timerRunning && (
-            <View style={styles.liveTimerBadge}>
+            <TouchableOpacity
+              style={styles.liveTimerBadge}
+              onPress={() => setModoTreinoVisible(true)}
+              activeOpacity={0.85}
+            >
               <Ionicons name="time-outline" size={14} color={ritmaTheme.colors.forest} />
               <Text style={styles.liveTimerText}>{formatElapsed(elapsedTime)}</Text>
-            </View>
+            </TouchableOpacity>
           )}
           <TouchableOpacity
             style={styles.profileButton}
             onPress={() => navigation.navigate('Perfil')}
-            activeOpacity={0.8}
+            activeOpacity={0.85}
           >
-            <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
+            <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.forest} />
           </TouchableOpacity>
         </View>
       </View>
@@ -392,7 +493,7 @@ export default function TreinoScreen({ navigation }: any) {
         </View>
 
         {workoutsList.length === 0 ? (
-          /* ESTADO VAZIO - DIRETORIA PARA O PERSONAL IA */
+          /* ESTADO VAZIO - DIRECIONA PARA O PERSONAL IA */
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconBox}>
               <Ionicons name="sparkles" size={24} color={ritmaTheme.colors.forest} />
@@ -444,6 +545,8 @@ export default function TreinoScreen({ navigation }: any) {
             {/* HERO CARD VERDE-FLORESTA DA FICHA ATIVA */}
             {activeWorkout && (
               <View style={styles.heroCard}>
+                <HeroDiagonalStripes />
+
                 <View style={styles.heroTopRow}>
                   <Text style={styles.heroOverline}>
                     HOJE • {activeWorkout.shortLabel.toUpperCase()}
@@ -465,7 +568,9 @@ export default function TreinoScreen({ navigation }: any) {
             {/* CABEÇALHO DA LISTA DE EXERCÍCIOS */}
             <View style={styles.exercisesHeaderRow}>
               <Text style={styles.sectionTitle}>Exercícios</Text>
-              <Text style={styles.exercisesCountLabel}>{exerciciosAtuais.length} no total</Text>
+              <Text style={styles.exercisesCountLabel}>
+                {completedCount}/{exerciciosAtuais.length} concluídos
+              </Text>
             </View>
 
             {/* CARDS DE EXERCÍCIOS NUMERADOS */}
@@ -497,7 +602,8 @@ export default function TreinoScreen({ navigation }: any) {
                     {ex.nome}
                   </Text>
                   <Text style={styles.exerciseMeta}>
-                    {ex.series} séries • {ex.reps} repetições
+                    {ex.series} séries • {ex.reps} reps
+                    {ex.carga ? ` • ${ex.carga} kg` : ''}
                   </Text>
                 </View>
 
@@ -537,6 +643,8 @@ export default function TreinoScreen({ navigation }: any) {
       {/* ===================================================================== */}
       <Modal visible={modoTreinoVisible} animationType="slide" presentationStyle="pageSheet">
         <SafeAreaView style={styles.focusContainer} edges={['top', 'bottom']}>
+          <RitmaAmbientBackground />
+
           <View style={styles.focusHeader}>
             <TouchableOpacity
               onPress={() => setModoTreinoVisible(false)}
@@ -658,6 +766,7 @@ export default function TreinoScreen({ navigation }: any) {
             {/* CARD FINAL DE CONCLUSÃO DO TREINO */}
             <View style={styles.focusCardWrapper}>
               <View style={styles.finishCard}>
+                <HeroDiagonalStripes />
                 <View style={styles.finishIconCircle}>
                   <Ionicons name="trophy" size={40} color={ritmaTheme.colors.lime} />
                 </View>
@@ -727,11 +836,11 @@ export default function TreinoScreen({ navigation }: any) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
   },
   loadingContainer: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -747,18 +856,10 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  brandMark: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.forest,
-    justifyContent: 'center',
-    alignItems: 'center',
+    gap: 10,
   },
   brandText: {
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '900',
     color: ritmaTheme.colors.textPrimary,
     letterSpacing: -0.5,
@@ -783,24 +884,27 @@ const styles = StyleSheet.create({
     color: ritmaTheme.colors.textOnLime,
   },
   profileButton: {
-    width: 40,
-    height: 40,
+    width: 42,
+    height: 42,
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
   },
 
   scrollContent: {
     paddingHorizontal: ritmaTheme.spacing.lg,
-    paddingBottom: 36,
+    paddingBottom: 112,
   },
 
   // HEADER
   headerSection: {
-    marginTop: 8,
+    marginTop: 6,
     marginBottom: 18,
   },
   overline: {
@@ -811,10 +915,10 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   pageTitle: {
-    fontSize: 30,
+    fontSize: 32,
     fontWeight: '800',
     color: ritmaTheme.colors.textPrimary,
-    letterSpacing: -0.6,
+    letterSpacing: -0.7,
   },
   pageSubtitle: {
     fontSize: 14,
@@ -824,11 +928,11 @@ const styles = StyleSheet.create({
 
   // EMPTY STATE
   emptyCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
+    borderRadius: 22,
     padding: 24,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     alignItems: 'flex-start',
     ...ritmaTheme.shadows.card,
   },
@@ -856,7 +960,7 @@ const styles = StyleSheet.create({
   emptyCtaButton: {
     width: '100%',
     backgroundColor: ritmaTheme.colors.lime,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
     paddingVertical: 15,
     paddingHorizontal: 18,
     flexDirection: 'row',
@@ -878,9 +982,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 10,
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   workoutPillActive: {
     backgroundColor: ritmaTheme.colors.forest,
@@ -898,9 +1002,10 @@ const styles = StyleSheet.create({
   // HERO CARD VERDE-FLORESTA
   heroCard: {
     backgroundColor: ritmaTheme.colors.forest,
-    borderRadius: ritmaTheme.radius.lg,
+    borderRadius: 22,
     padding: 20,
     marginBottom: 22,
+    overflow: 'hidden',
     ...ritmaTheme.shadows.forestHero,
   },
   heroTopRow: {
@@ -912,11 +1017,11 @@ const styles = StyleSheet.create({
   heroOverline: {
     fontSize: 11,
     fontWeight: '700',
-    color: ritmaTheme.colors.textOnForestMuted,
+    color: ritmaTheme.colors.lime,
     letterSpacing: 0.8,
   },
   durationBadge: {
-    backgroundColor: ritmaTheme.colors.forestElevated,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: ritmaTheme.radius.pill,
@@ -927,7 +1032,7 @@ const styles = StyleSheet.create({
     color: ritmaTheme.colors.textOnForest,
   },
   heroTitle: {
-    fontSize: 26,
+    fontSize: 28,
     fontWeight: '800',
     color: ritmaTheme.colors.textOnForest,
     letterSpacing: -0.5,
@@ -958,24 +1063,23 @@ const styles = StyleSheet.create({
   exerciseCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: ritmaTheme.colors.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
     padding: 14,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     marginBottom: 10,
     gap: 12,
-    ...ritmaTheme.shadows.card,
   },
   exerciseCardDone: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
+    backgroundColor: 'rgba(232, 239, 229, 0.88)',
     borderColor: ritmaTheme.colors.borderStrong,
   },
   indexBadge: {
     width: 34,
     height: 34,
     borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(20, 41, 29, 0.06)',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1007,7 +1111,7 @@ const styles = StyleSheet.create({
   // CTA BUTTON
   startCtaButton: {
     backgroundColor: ritmaTheme.colors.lime,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
     paddingVertical: 16,
     paddingHorizontal: 20,
     flexDirection: 'row',
@@ -1026,7 +1130,7 @@ const styles = StyleSheet.create({
   // =========================================================================
   focusContainer: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
   },
   focusHeader: {
     flexDirection: 'row',
@@ -1049,9 +1153,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: ritmaTheme.colors.surfaceTint,
+    backgroundColor: 'rgba(232, 239, 229, 0.85)',
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.08)',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: ritmaTheme.radius.pill,
@@ -1073,17 +1177,17 @@ const styles = StyleSheet.create({
   focusCard: {
     width: width * 0.9,
     minHeight: height * 0.68,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.xl,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    borderRadius: 24,
     padding: 24,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.08)',
     justifyContent: 'space-between',
     ...ritmaTheme.shadows.card,
   },
   focusCardDone: {
     borderColor: ritmaTheme.colors.forest,
-    backgroundColor: ritmaTheme.colors.surfaceTint,
+    backgroundColor: 'rgba(232, 239, 229, 0.94)',
   },
   focusCardHeader: {
     flexDirection: 'row',
@@ -1144,7 +1248,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: ritmaTheme.colors.surfaceMuted,
     padding: 14,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1184,7 +1288,7 @@ const styles = StyleSheet.create({
     gap: 8,
     backgroundColor: ritmaTheme.colors.surfaceMuted,
     padding: 16,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: ritmaTheme.colors.borderStrong,
   },
@@ -1207,7 +1311,7 @@ const styles = StyleSheet.create({
     gap: 8,
     backgroundColor: ritmaTheme.colors.lime,
     padding: 16,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
   },
   focusDoneBtnActive: {
     backgroundColor: ritmaTheme.colors.limeDark,
@@ -1223,10 +1327,11 @@ const styles = StyleSheet.create({
     width: width * 0.9,
     minHeight: height * 0.68,
     backgroundColor: ritmaTheme.colors.forest,
-    borderRadius: ritmaTheme.radius.xl,
+    borderRadius: 24,
     padding: 28,
     justifyContent: 'center',
     alignItems: 'center',
+    overflow: 'hidden',
     ...ritmaTheme.shadows.forestHero,
   },
   finishIconCircle: {
@@ -1256,7 +1361,7 @@ const styles = StyleSheet.create({
     backgroundColor: ritmaTheme.colors.lime,
     paddingVertical: 16,
     paddingHorizontal: 20,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -1276,7 +1381,7 @@ const styles = StyleSheet.create({
   },
   videoModalContent: {
     backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    borderRadius: 20,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: ritmaTheme.colors.border,

@@ -1,178 +1,275 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  View, Text, StyleSheet, Switch, TouchableOpacity, 
-  ScrollView, ActivityIndicator, Alert, StatusBar 
+import React, { useState, useCallback } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Switch,
+  TouchableOpacity,
+  ScrollView,
+  ActivityIndicator,
+  Alert,
+  StatusBar,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { supabase } from '../services/supabase';
+import { ritmaTheme } from '../theme/ritmaTheme';
+
+interface ReminderPrefs {
+  workout_reminder: boolean;
+  meals_reminder: boolean;
+  water_reminder: boolean;
+  ai_plan_unlock: boolean;
+}
+
+const DEFAULT_PREFS: ReminderPrefs = {
+  workout_reminder: true,
+  meals_reminder: true,
+  water_reminder: true,
+  ai_plan_unlock: true,
+};
 
 export default function NotificationsScreen({ navigation }: any) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [userId, setUserId] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<ReminderPrefs>(DEFAULT_PREFS);
 
-  // Estado das Preferências
-  const [prefs, setPrefs] = useState({
-    workout_done: true,   // Aluno terminou treino
-    feedback: true,       // Aluno mandou feedback
-    renewal: true,        // Plano vencendo
-    marketing: false,     // Novidades do app
-  });
+  const showMessage = (title: string, message: string, onOk?: () => void) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${message}`);
+      if (onOk) onOk();
+    } else {
+      Alert.alert(title, message, [{ text: 'OK', onPress: onOk }]);
+    }
+  };
 
-  // --- CARREGAR PREFERÊNCIAS ---
-  useEffect(() => {
-    fetchPreferences();
-  }, []);
-
-  const fetchPreferences = async () => {
+  const fetchPreferences = useCallback(async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) return;
-      setUserId(user.id);
 
       const { data, error } = await supabase
         .from('profiles')
         .select('preferences')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
 
       if (error) throw error;
 
-      if (data?.preferences) {
-        // Mescla com o padrão para garantir que não quebre se faltar alguma chave
+      if (data?.preferences && typeof data.preferences === 'object') {
         setPrefs(prev => ({ ...prev, ...data.preferences }));
       }
     } catch (error) {
-      console.log("Erro ao carregar prefs:", error);
+      console.log('Erro ao carregar lembretes:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  // --- ALTERAR SWITCH ---
-  const toggleSwitch = (key: keyof typeof prefs) => {
-    setPrefs(previousState => ({
-      ...previousState,
-      [key]: !previousState[key]
+  useFocusEffect(
+    useCallback(() => {
+      fetchPreferences();
+    }, [fetchPreferences])
+  );
+
+  const toggleSwitch = (key: keyof ReminderPrefs) => {
+    setPrefs(prev => ({
+      ...prev,
+      [key]: !prev[key],
     }));
   };
 
-  // --- SALVAR ---
   const handleSave = async () => {
+    setSaving(true);
     try {
-      setSaving(true);
-      
-      const { error } = await supabase
-        .from('profiles')
-        .update({ preferences: prefs })
-        .eq('id', userId);
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) throw new Error('Usuário não autenticado');
+
+      const resolvedFullName =
+        user.user_metadata?.full_name ||
+        (user.email ? user.email.split('@')[0] : 'Atleta');
+
+      const { error } = await supabase.from('profiles').upsert(
+        {
+          id: user.id,
+          full_name: resolvedFullName,
+          preferences: prefs,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
 
       if (error) throw error;
 
-      Alert.alert("Sucesso! 🦖", "Suas preferências foram salvas.");
-      navigation.goBack();
+      showMessage('Preferências salvas', 'Seus lembretes foram atualizados.', () =>
+        navigation.goBack()
+      );
     } catch (error: any) {
-      Alert.alert("Erro", "Não foi possível salvar.");
+      showMessage('Erro ao salvar', error.message || 'Não foi possível salvar os lembretes.');
     } finally {
       setSaving(false);
     }
   };
 
-  if (loading) return <View style={styles.loadingContainer}><ActivityIndicator color="#4f46e5" /></View>;
+  if (loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color={ritmaTheme.colors.forest} />
+      </View>
+    );
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#000" />
-      
-      {/* HEADER */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Ionicons name="arrow-back" size={24} color="#fff" />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+
+      {/* TOP BAR EDITORIAL RITMA. */}
+      <View style={styles.topBar}>
+        <View style={styles.brandRow}>
+          <View style={styles.brandMark}>
+            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
+          </View>
+          <Text style={styles.brandText}>ritma.</Text>
+        </View>
+
+        <TouchableOpacity
+          style={styles.backButton}
+          onPress={() => navigation.goBack()}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="arrow-back" size={20} color={ritmaTheme.colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.title}>Notificações</Text>
-        <View style={{width: 24}} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.subtitle}>ESCOLHA O QUE VOCÊ QUER RECEBER</Text>
-        
-        {/* GRUPO 1: ALUNOS */}
-        <View style={styles.section}>
-          <NotificationItem 
-            icon="barbell" 
-            color="#3b82f6"
-            title="Conclusão de Treino"
-            desc="Saiba na hora quando um aluno finalizar o treino do dia."
-            value={prefs.workout_done}
-            onValueChange={() => toggleSwitch('workout_done')}
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <Text style={styles.overline}>ROTINA E AVISOS</Text>
+          <Text style={styles.title}>Lembretes</Text>
+          <Text style={styles.subtitle}>
+            Escolha quais notificações ajudam você a manter a constância.
+          </Text>
+        </View>
+
+        {/* GRUPO 1: ROTINA DIÁRIA */}
+        <Text style={styles.sectionTitle}>Rotina diária</Text>
+        <View style={styles.sectionCard}>
+          <ReminderRow
+            icon="barbell-outline"
+            title="Treino do dia"
+            desc="Aviso para iniciar sua ficha programada e manter sua sequência."
+            value={prefs.workout_reminder}
+            onValueChange={() => toggleSwitch('workout_reminder')}
           />
-          
+
           <View style={styles.divider} />
 
-          <NotificationItem 
-            icon="chatbubbles" 
-            color="#10b981"
-            title="Feedbacks e Dúvidas"
-            desc="Receba avisos quando o aluno deixar observações no exercício."
-            value={prefs.feedback}
-            onValueChange={() => toggleSwitch('feedback')}
+          <ReminderRow
+            icon="restaurant-outline"
+            title="Refeições e macros"
+            desc="Lembretes nos horários das suas refeições planejadas."
+            value={prefs.meals_reminder}
+            onValueChange={() => toggleSwitch('meals_reminder')}
+          />
+
+          <View style={styles.divider} />
+
+          <ReminderRow
+            icon="water-outline"
+            title="Meta de hidratação"
+            desc="Alertas ao longo do dia para bater sua meta diária de água."
+            value={prefs.water_reminder}
+            onValueChange={() => toggleSwitch('water_reminder')}
+            isLast
           />
         </View>
 
-        {/* GRUPO 2: NEGÓCIO */}
-        <Text style={styles.subtitle}>GESTÃO E APP</Text>
-        <View style={styles.section}>
-          <NotificationItem 
-            icon="calendar" 
-            color="#f59e0b"
-            title="Alerta de Renovação"
-            desc="Seja avisado 5 dias antes do plano de um aluno vencer."
-            value={prefs.renewal}
-            onValueChange={() => toggleSwitch('renewal')}
-          />
-
-          <View style={styles.divider} />
-
-          <NotificationItem 
-            icon="rocket" 
-            color="#8b5cf6"
-            title="Novidades do Persona"
-            desc="Dicas de uso, atualizações e novos recursos do app."
-            value={prefs.marketing}
-            onValueChange={() => toggleSwitch('marketing')}
+        {/* GRUPO 2: INTELIGÊNCIA ARTIFICIAL */}
+        <Text style={styles.sectionTitle}>Acompanhamento IA</Text>
+        <View style={styles.sectionCard}>
+          <ReminderRow
+            icon="sparkles-outline"
+            title="Liberação do Personal IA"
+            desc="Avise quando completar 7 dias e o chat liberar para revisar seu plano."
+            value={prefs.ai_plan_unlock}
+            onValueChange={() => toggleSwitch('ai_plan_unlock')}
+            highlightIcon
+            isLast
           />
         </View>
 
         <Text style={styles.infoText}>
-          Essas configurações afetam as notificações Push no seu celular e os avisos dentro do app.
+          Suas preferências ficam sincronizadas com a sua conta no ritma.
         </Text>
 
-        <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
-          {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>SALVAR PREFERÊNCIAS</Text>}
+        <TouchableOpacity
+          style={[styles.saveBtn, saving && styles.saveBtnDisabled]}
+          onPress={handleSave}
+          disabled={saving}
+          activeOpacity={0.9}
+        >
+          {saving ? (
+            <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
+          ) : (
+            <>
+              <Text style={styles.saveBtnText}>Salvar preferências</Text>
+              <Ionicons name="checkmark" size={18} color={ritmaTheme.colors.textOnLime} />
+            </>
+          )}
         </TouchableOpacity>
-
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-// Componente Isolado para o Item (Fica mais limpo)
-const NotificationItem = ({ icon, color, title, desc, value, onValueChange }: any) => (
-  <View style={styles.itemContainer}>
+interface ReminderRowProps {
+  icon: any;
+  title: string;
+  desc: string;
+  value: boolean;
+  onValueChange: () => void;
+  highlightIcon?: boolean;
+  isLast?: boolean;
+}
+
+const ReminderRow = ({
+  icon,
+  title,
+  desc,
+  value,
+  onValueChange,
+  highlightIcon = false,
+  isLast = false,
+}: ReminderRowProps) => (
+  <View style={[styles.itemContainer, isLast && styles.itemLast]}>
     <View style={styles.itemLeft}>
-      <View style={[styles.iconBox, { backgroundColor: `${color}20` }]}>
-        <Ionicons name={icon} size={20} color={color} />
+      <View style={[styles.iconBox, highlightIcon && styles.iconBoxHighlight]}>
+        <Ionicons
+          name={icon}
+          size={18}
+          color={highlightIcon ? ritmaTheme.colors.forest : ritmaTheme.colors.textPrimary}
+        />
       </View>
-      <View style={{flex: 1}}>
+      <View style={styles.itemTextCol}>
         <Text style={styles.itemTitle}>{title}</Text>
         <Text style={styles.itemDesc}>{desc}</Text>
       </View>
     </View>
-    <Switch 
-      trackColor={{ false: "#27272a", true: color }}
-      thumbColor={value ? "#fff" : "#71717a"}
-      ios_backgroundColor="#27272a"
+    <Switch
+      trackColor={{
+        false: ritmaTheme.colors.borderStrong,
+        true: ritmaTheme.colors.forest,
+      }}
+      thumbColor={value ? ritmaTheme.colors.lime : ritmaTheme.colors.surface}
+      ios_backgroundColor={ritmaTheme.colors.borderStrong}
       onValueChange={onValueChange}
       value={value}
     />
@@ -180,27 +277,160 @@ const NotificationItem = ({ icon, color, title, desc, value, onValueChange }: an
 );
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
-  loadingContainer: { flex: 1, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center' },
-  
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 60, paddingBottom: 20, borderBottomWidth: 1, borderColor: '#18181b' },
-  backBtn: { padding: 5 },
-  title: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
-
-  content: { padding: 20 },
-  subtitle: { color: '#52525b', fontSize: 10, fontWeight: 'bold', marginBottom: 10, marginTop: 10, letterSpacing: 1 },
-  
-  section: { backgroundColor: '#18181b', borderRadius: 16, overflow: 'hidden', marginBottom: 20 },
-  divider: { height: 1, backgroundColor: '#27272a', marginLeft: 60 },
-
-  itemContainer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16 },
-  itemLeft: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingRight: 10 },
-  iconBox: { width: 40, height: 40, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginRight: 12 },
-  itemTitle: { color: '#fff', fontSize: 14, fontWeight: 'bold', marginBottom: 2 },
-  itemDesc: { color: '#71717a', fontSize: 11, lineHeight: 14 },
-
-  infoText: { color: '#52525b', fontSize: 12, textAlign: 'center', marginTop: 10, paddingHorizontal: 20 },
-
-  saveBtn: { backgroundColor: '#4f46e5', padding: 18, borderRadius: 16, alignItems: 'center', marginTop: 30, marginBottom: 40 },
-  saveBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 14, letterSpacing: 0.5 },
+  container: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+  },
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: ritmaTheme.colors.background,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingVertical: 12,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  brandMark: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: ritmaTheme.colors.forest,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  brandText: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.5,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: ritmaTheme.radius.pill,
+    backgroundColor: ritmaTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  scrollContent: {
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingBottom: 112,
+  },
+  header: {
+    marginTop: 8,
+    marginBottom: 22,
+  },
+  overline: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textMuted,
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  title: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    letterSpacing: -0.6,
+  },
+  subtitle: {
+    fontSize: 14,
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 10,
+  },
+  sectionCard: {
+    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: ritmaTheme.radius.lg,
+    borderWidth: 1,
+    borderColor: ritmaTheme.colors.border,
+    marginBottom: 22,
+    overflow: 'hidden',
+    ...ritmaTheme.shadows.card,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: ritmaTheme.colors.border,
+    marginLeft: 64,
+  },
+  itemContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 15,
+    gap: 12,
+  },
+  itemLast: {
+    borderBottomWidth: 0,
+  },
+  itemLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 12,
+  },
+  iconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  iconBoxHighlight: {
+    backgroundColor: ritmaTheme.colors.lime,
+  },
+  itemTextCol: {
+    flex: 1,
+  },
+  itemTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: ritmaTheme.colors.textPrimary,
+    marginBottom: 2,
+  },
+  itemDesc: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textSecondary,
+    lineHeight: 16,
+  },
+  infoText: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textMuted,
+    textAlign: 'center',
+    marginBottom: 18,
+  },
+  saveBtn: {
+    backgroundColor: ritmaTheme.colors.lime,
+    borderRadius: ritmaTheme.radius.md,
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  saveBtnDisabled: {
+    opacity: 0.65,
+  },
+  saveBtnText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textOnLime,
+  },
 });

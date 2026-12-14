@@ -17,8 +17,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BarChart } from 'react-native-gifted-charts';
 import { useFocusEffect } from '@react-navigation/native';
+import Svg, { Path, Circle } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
+import { RitmaAmbientBackground } from '../components/RitmaAmbientBackground';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const SHORT_DAYS = ['Dom.', 'Seg.', 'Ter.', 'Qua.', 'Qui.', 'Sex.', 'Sáb.'];
@@ -45,6 +47,35 @@ interface WorkoutLogItem {
   dateLabel: string;
 }
 
+interface BodyMetricItem {
+  id: string;
+  weight_kg: number;
+  body_fat_pct?: number | null;
+  recorded_at: string;
+}
+
+function RitmaHeaderLogo() {
+  return (
+    <Svg width={34} height={34} viewBox="0 0 116 116" fill="none">
+      <Circle cx={58} cy={58} r={52} fill={ritmaTheme.colors.forest} />
+      <Path
+        d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={11}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M46 63C54.5 63 59.5 57.2 63 48.5"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={9.5}
+        strokeLinecap="round"
+      />
+      <Circle cx={75} cy={68} r={5.5} fill="#F3F6F1" />
+    </Svg>
+  );
+}
+
 export default function AvatarScreen({ navigation }: any) {
   const [loading, setLoading] = useState(true);
   const [savingWeight, setSavingWeight] = useState(false);
@@ -52,9 +83,12 @@ export default function AvatarScreen({ navigation }: any) {
 
   const [weeklyTarget, setWeeklyTarget] = useState(3);
   const [currentWeight, setCurrentWeight] = useState<number | null>(null);
+  const [weightDelta, setWeightDelta] = useState<number | null>(null);
   const [lastWeightDate, setLastWeightDate] = useState<string>('');
   const [novoPesoInput, setNovoPesoInput] = useState('');
+  const [novoBfInput, setNovoBfInput] = useState('');
 
+  const [metricHistory, setMetricHistory] = useState<BodyMetricItem[]>([]);
   const [workoutLogs, setWorkoutLogs] = useState<WorkoutLogItem[]>([]);
   const [weeklyBuckets, setWeeklyBuckets] = useState<number[]>([0, 0, 0, 0]);
 
@@ -66,12 +100,11 @@ export default function AvatarScreen({ navigation }: any) {
     }
   };
 
-  // Calcula os intervalos das últimas 4 semanas (Semana -3 até Semana Atual)
   const getWeekStart = (date: Date) => {
     const d = new Date(date);
     d.setHours(0, 0, 0, 0);
     const day = d.getDay();
-    const diff = day === 0 ? -6 : 1 - day; // Segunda-feira como início da semana
+    const diff = day === 0 ? -6 : 1 - day;
     d.setDate(d.getDate() + diff);
     return d;
   };
@@ -83,42 +116,66 @@ export default function AvatarScreen({ navigation }: any) {
       } = await supabase.auth.getUser();
       if (!user) return;
 
-      // 1. Busca peso atual e meta semanal em profiles
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('weight_kg, weekly_frequency, updated_at')
-        .eq('id', user.id)
-        .single();
-
-      if (profile) {
-        setWeeklyTarget(profile.weekly_frequency || 3);
-        if (profile.weight_kg !== null && profile.weight_kg !== undefined) {
-          setCurrentWeight(Number(profile.weight_kg));
-          if (profile.updated_at) {
-            const upd = new Date(profile.updated_at);
-            setLastWeightDate(
-              `registrado em ${upd.getDate()} ${SHORT_MONTHS[upd.getMonth()]}`
-            );
-          }
-        }
-      }
-
-      // 2. Busca logs de treino das últimas 4 semanas
       const now = new Date();
       const currentWeekStart = getWeekStart(now);
       const fourWeeksAgo = new Date(currentWeekStart);
       fourWeeksAgo.setDate(currentWeekStart.getDate() - 21);
 
-      const { data: logs, error } = await supabase
-        .from('workout_logs')
-        .select('id, workout_title, duration_minutes, completed_at')
-        .eq('user_id', user.id)
-        .gte('completed_at', fourWeeksAgo.toISOString())
-        .order('completed_at', { ascending: false });
+      const [{ data: profile }, { data: metrics }, { data: logs, error }] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('weight_kg, weekly_frequency, updated_at')
+          .eq('id', user.id)
+          .maybeSingle(),
+        supabase
+          .from('body_metrics')
+          .select('id, weight_kg, body_fat_pct, recorded_at')
+          .eq('user_id', user.id)
+          .order('recorded_at', { ascending: false })
+          .limit(6),
+        supabase
+          .from('workout_logs')
+          .select('id, workout_title, duration_minutes, completed_at')
+          .eq('user_id', user.id)
+          .gte('completed_at', fourWeeksAgo.toISOString())
+          .order('completed_at', { ascending: false }),
+      ]);
 
       if (error) throw error;
 
-      const buckets = [0, 0, 0, 0]; // [3 sem atrás, 2 sem atrás, 1 sem atrás, esta semana]
+      if (profile) {
+        setWeeklyTarget(profile.weekly_frequency || 3);
+      }
+
+      const typedMetrics = (metrics || []) as BodyMetricItem[];
+      setMetricHistory(typedMetrics);
+
+      if (typedMetrics.length > 0) {
+        const latest = Number(typedMetrics[0].weight_kg);
+        setCurrentWeight(latest);
+        const recDate = new Date(typedMetrics[0].recorded_at);
+        setLastWeightDate(
+          `registrado em ${recDate.getDate()} ${SHORT_MONTHS[recDate.getMonth()]}`
+        );
+
+        if (typedMetrics.length > 1) {
+          const previous = Number(typedMetrics[1].weight_kg);
+          setWeightDelta(Number((latest - previous).toFixed(1)));
+        } else {
+          setWeightDelta(null);
+        }
+      } else if (profile?.weight_kg !== null && profile?.weight_kg !== undefined) {
+        setCurrentWeight(Number(profile.weight_kg));
+        setWeightDelta(null);
+        if (profile.updated_at) {
+          const upd = new Date(profile.updated_at);
+          setLastWeightDate(
+            `registrado em ${upd.getDate()} ${SHORT_MONTHS[upd.getMonth()]}`
+          );
+        }
+      }
+
+      const buckets = [0, 0, 0, 0];
       const formattedLogs: WorkoutLogItem[] = [];
 
       (logs || []).forEach((log: any) => {
@@ -159,10 +216,29 @@ export default function AvatarScreen({ navigation }: any) {
     }, [])
   );
 
+  const openMeasureModal = () => {
+    setNovoPesoInput(currentWeight ? String(currentWeight).replace('.', ',') : '');
+    setNovoBfInput(
+      metricHistory[0]?.body_fat_pct !== null && metricHistory[0]?.body_fat_pct !== undefined
+        ? String(metricHistory[0].body_fat_pct).replace('.', ',')
+        : ''
+    );
+    setModalVisible(true);
+  };
+
   const handleSaveWeight = async () => {
-    const parsed = parseFloat(novoPesoInput.replace(',', '.'));
-    if (isNaN(parsed) || parsed < 25 || parsed > 350) {
-      showMessage('Peso inválido', 'Digite um peso válido em kg (ex: 72.5).');
+    const parsedWeight = parseFloat(novoPesoInput.replace(',', '.'));
+    if (isNaN(parsedWeight) || parsedWeight < 25 || parsedWeight > 350) {
+      showMessage('Peso inválido', 'Digite um peso válido em kg (ex: 72,5).');
+      return;
+    }
+
+    const parsedBf = novoBfInput.trim()
+      ? parseFloat(novoBfInput.replace(',', '.'))
+      : null;
+
+    if (parsedBf !== null && (isNaN(parsedBf) || parsedBf < 3 || parsedBf > 65)) {
+      showMessage('Percentual inválido', 'Digite um % de gordura válido (ex: 16,5) ou deixe em branco.');
       return;
     }
 
@@ -174,23 +250,40 @@ export default function AvatarScreen({ navigation }: any) {
       if (!user) return;
 
       const nowIso = new Date().toISOString();
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          weight_kg: parsed,
+
+      // 1. Insere no histórico body_metrics
+      const { error: metricErr } = await supabase.from('body_metrics').insert({
+        user_id: user.id,
+        weight_kg: parsedWeight,
+        body_fat_pct: parsedBf,
+        recorded_at: nowIso,
+      });
+
+      if (metricErr) throw metricErr;
+
+      // 2. Mantém profiles.weight_kg sincronizado
+      const resolvedFullName =
+        user.user_metadata?.full_name ||
+        (user.email ? user.email.split('@')[0] : 'Atleta');
+
+      const { error: profileErr } = await supabase.from('profiles').upsert(
+        {
+          id: user.id,
+          full_name: resolvedFullName,
+          weight_kg: parsedWeight,
           updated_at: nowIso,
-        })
-        .eq('id', user.id);
+        },
+        { onConflict: 'id' }
+      );
 
-      if (error) throw error;
+      if (profileErr) throw profileErr;
 
-      setCurrentWeight(parsed);
-      const now = new Date();
-      setLastWeightDate(`registrado em ${now.getDate()} ${SHORT_MONTHS[now.getMonth()]}`);
       setModalVisible(false);
       setNovoPesoInput('');
+      setNovoBfInput('');
+      await fetchEvolutionData();
     } catch (error: any) {
-      showMessage('Erro ao salvar', error.message || 'Não foi possível atualizar seu peso.');
+      showMessage('Erro ao salvar', error.message || 'Não foi possível registrar sua medida.');
     } finally {
       setSavingWeight(false);
     }
@@ -206,9 +299,7 @@ export default function AvatarScreen({ navigation }: any) {
         value: count,
         label: labels[idx],
         frontColor: isCurrent ? ritmaTheme.colors.forest : '#B5D692',
-        topLabelComponent: () => (
-          <Text style={styles.barTopLabel}>{count}</Text>
-        ),
+        topLabelComponent: () => <Text style={styles.barTopLabel}>{count}</Text>,
       };
     });
   }, [weeklyBuckets]);
@@ -216,6 +307,7 @@ export default function AvatarScreen({ navigation }: any) {
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
+        <RitmaAmbientBackground />
         <ActivityIndicator size="large" color={ritmaTheme.colors.forest} />
       </View>
     );
@@ -223,23 +315,22 @@ export default function AvatarScreen({ navigation }: any) {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+      <StatusBar barStyle="dark-content" backgroundColor="#F3F6F1" />
+      <RitmaAmbientBackground />
 
       {/* TOP BAR EDITORIAL RITMA. */}
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
-          <View style={styles.brandMark}>
-            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
-          </View>
+          <RitmaHeaderLogo />
           <Text style={styles.brandText}>ritma.</Text>
         </View>
 
         <TouchableOpacity
           style={styles.profileButton}
           onPress={() => navigation.navigate('Perfil')}
-          activeOpacity={0.8}
+          activeOpacity={0.85}
         >
-          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
+          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.forest} />
         </TouchableOpacity>
       </View>
 
@@ -266,10 +357,7 @@ export default function AvatarScreen({ navigation }: any) {
 
           <TouchableOpacity
             style={[styles.summaryCard, styles.summaryCardTint]}
-            onPress={() => {
-              setNovoPesoInput(currentWeight ? String(currentWeight).replace('.', ',') : '');
-              setModalVisible(true);
-            }}
+            onPress={openMeasureModal}
             activeOpacity={0.85}
           >
             <Text style={styles.summaryOverline}>ÚLTIMO PESO</Text>
@@ -279,7 +367,9 @@ export default function AvatarScreen({ navigation }: any) {
                 : '-- kg'}
             </Text>
             <Text style={styles.summarySubtext}>
-              {lastWeightDate || 'toque para registrar'}
+              {weightDelta !== null
+                ? `${weightDelta > 0 ? '+' : ''}${String(weightDelta).replace('.', ',')} kg vs anterior`
+                : lastWeightDate || 'toque para registrar'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -306,7 +396,7 @@ export default function AvatarScreen({ navigation }: any) {
               barBorderTopRightRadius={8}
               yAxisThickness={0}
               xAxisThickness={1}
-              xAxisColor={ritmaTheme.colors.border}
+              xAxisColor="rgba(20, 41, 29, 0.1)"
               yAxisTextStyle={{ color: ritmaTheme.colors.textMuted, fontSize: 11 }}
               xAxisLabelTextStyle={{
                 color: ritmaTheme.colors.textSecondary,
@@ -322,6 +412,45 @@ export default function AvatarScreen({ navigation }: any) {
             />
           </View>
         </View>
+
+        {/* HISTÓRICO DE PESAGENS (BODY_METRICS) */}
+        {metricHistory.length > 0 && (
+          <View style={styles.metricsHistorySection}>
+            <View style={styles.recentHeaderRow}>
+              <Text style={styles.sectionTitle}>Histórico corporal</Text>
+              <Text style={styles.sectionCount}>
+                {metricHistory.length === 1
+                  ? '1 registro'
+                  : `${metricHistory.length} registros`}
+              </Text>
+            </View>
+
+            {metricHistory.slice(0, 3).map(m => {
+              const d = new Date(m.recorded_at);
+              const dateStr = `${d.getDate()} de ${SHORT_MONTHS[d.getMonth()]}`;
+              return (
+                <View key={m.id} style={styles.metricRowCard}>
+                  <View style={styles.metricBadge}>
+                    <Ionicons
+                      name="body-outline"
+                      size={16}
+                      color={ritmaTheme.colors.forest}
+                    />
+                  </View>
+                  <View style={styles.activityInfo}>
+                    <Text style={styles.activityTitle}>
+                      {Number(m.weight_kg).toFixed(1).replace('.', ',')} kg
+                      {m.body_fat_pct !== null && m.body_fat_pct !== undefined
+                        ? ` • ${String(m.body_fat_pct).replace('.', ',')}% GC`
+                        : ''}
+                    </Text>
+                    <Text style={styles.activitySub}>Registrado em {dateStr}</Text>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
 
         {/* ATIVIDADE RECENTE */}
         <View style={styles.recentHeaderRow}>
@@ -366,17 +495,14 @@ export default function AvatarScreen({ navigation }: any) {
         {/* BOTÃO REGISTRAR MEDIDAS */}
         <TouchableOpacity
           style={styles.registerMeasureCard}
-          onPress={() => {
-            setNovoPesoInput(currentWeight ? String(currentWeight).replace('.', ',') : '');
-            setModalVisible(true);
-          }}
+          onPress={openMeasureModal}
           activeOpacity={0.85}
         >
           <View style={styles.measureIconBox}>
             <Ionicons
               name="scale-outline"
               size={18}
-              color={ritmaTheme.colors.textPrimary}
+              color={ritmaTheme.colors.forest}
             />
           </View>
           <Text style={styles.registerMeasureText}>Registrar medidas</Text>
@@ -388,22 +514,32 @@ export default function AvatarScreen({ navigation }: any) {
         </TouchableOpacity>
       </ScrollView>
 
-      {/* MODAL DE REGISTRO DE PESO */}
+      {/* MODAL DE REGISTRO DE PESO E GORDURA CORPORAL */}
       <Modal visible={modalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <Text style={styles.modalOverline}>ATUALIZAÇÃO CORPORAL</Text>
-            <Text style={styles.modalTitle}>Registrar peso atual</Text>
+            <Text style={styles.modalTitle}>Registrar medidas</Text>
 
-            <Text style={styles.inputLabel}>Peso (kg)</Text>
+            <Text style={styles.inputLabel}>Peso atual (kg)</Text>
             <TextInput
               style={styles.input}
               keyboardType="decimal-pad"
-              placeholder="Ex: 70,5"
+              placeholder="Ex: 78,5"
               placeholderTextColor={ritmaTheme.colors.textMuted}
               value={novoPesoInput}
               onChangeText={setNovoPesoInput}
               autoFocus
+            />
+
+            <Text style={styles.inputLabel}>Percentual de gordura % (opcional)</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="decimal-pad"
+              placeholder="Ex: 16,5"
+              placeholderTextColor={ritmaTheme.colors.textMuted}
+              value={novoBfInput}
+              onChangeText={setNovoBfInput}
             />
 
             <View style={styles.modalButtons}>
@@ -423,7 +559,7 @@ export default function AvatarScreen({ navigation }: any) {
                 {savingWeight ? (
                   <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
                 ) : (
-                  <Text style={styles.saveText}>Salvar peso</Text>
+                  <Text style={styles.saveText}>Salvar registro</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -437,11 +573,11 @@ export default function AvatarScreen({ navigation }: any) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
   },
   loadingContainer: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -457,41 +593,36 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  brandMark: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.forest,
-    justifyContent: 'center',
-    alignItems: 'center',
+    gap: 10,
   },
   brandText: {
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '900',
     color: ritmaTheme.colors.textPrimary,
     letterSpacing: -0.5,
   },
   profileButton: {
-    width: 40,
-    height: 40,
+    width: 42,
+    height: 42,
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
   },
 
   scrollContent: {
     paddingHorizontal: ritmaTheme.spacing.lg,
-    paddingBottom: 36,
+    paddingBottom: 112,
   },
 
   // HEADER
   headerSection: {
-    marginTop: 8,
+    marginTop: 6,
     marginBottom: 18,
   },
   overline: {
@@ -502,10 +633,10 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   pageTitle: {
-    fontSize: 30,
+    fontSize: 32,
     fontWeight: '800',
     color: ritmaTheme.colors.textPrimary,
-    letterSpacing: -0.6,
+    letterSpacing: -0.7,
   },
   pageSubtitle: {
     fontSize: 14,
@@ -521,16 +652,15 @@ const styles = StyleSheet.create({
   },
   summaryCard: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    ...ritmaTheme.shadows.card,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   summaryCardTint: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
-    borderColor: ritmaTheme.colors.borderStrong,
+    backgroundColor: 'rgba(232, 239, 229, 0.82)',
+    borderColor: 'rgba(20, 41, 29, 0.08)',
   },
   summaryOverline: {
     fontSize: 10,
@@ -553,13 +683,12 @@ const styles = StyleSheet.create({
 
   // CHART CARD
   chartCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.80)',
+    borderRadius: 20,
     padding: 18,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     marginBottom: 22,
-    ...ritmaTheme.shadows.card,
   },
   chartHeaderRow: {
     flexDirection: 'row',
@@ -578,7 +707,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   weeksBadge: {
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(20, 41, 29, 0.06)',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: ritmaTheme.radius.pill,
@@ -596,6 +725,30 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: ritmaTheme.colors.textPrimary,
     marginBottom: 4,
+  },
+
+  // BODY METRICS HISTORY
+  metricsHistorySection: {
+    marginBottom: 14,
+  },
+  metricRowCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(232, 239, 229, 0.82)',
+    borderRadius: 18,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
+    marginBottom: 8,
+    gap: 12,
+  },
+  metricBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
 
   // RECENT ACTIVITY
@@ -616,11 +769,11 @@ const styles = StyleSheet.create({
     color: ritmaTheme.colors.textMuted,
   },
   emptyActivityCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    borderRadius: 18,
     padding: 18,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     marginBottom: 14,
   },
   emptyActivityTitle: {
@@ -637,20 +790,19 @@ const styles = StyleSheet.create({
   activityCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    borderRadius: 18,
     padding: 14,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     marginBottom: 10,
     gap: 12,
-    ...ritmaTheme.shadows.card,
   },
   activityIndexBox: {
     width: 34,
     height: 34,
     borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(20, 41, 29, 0.06)',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -677,27 +829,26 @@ const styles = StyleSheet.create({
   registerMeasureCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.md,
-    padding: 14,
+    backgroundColor: 'rgba(236, 247, 214, 0.88)',
+    borderRadius: 18,
+    padding: 15,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     marginTop: 4,
     gap: 12,
-    ...ritmaTheme.shadows.card,
   },
   measureIconBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
   },
   registerMeasureText: {
     flex: 1,
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '800',
     color: ritmaTheme.colors.textPrimary,
   },
 
@@ -739,7 +890,7 @@ const styles = StyleSheet.create({
     color: ritmaTheme.colors.textPrimary,
     padding: 15,
     borderRadius: ritmaTheme.radius.md,
-    marginBottom: 20,
+    marginBottom: 16,
     borderWidth: 1,
     borderColor: ritmaTheme.colors.borderStrong,
     fontSize: 16,
@@ -748,6 +899,7 @@ const styles = StyleSheet.create({
   modalButtons: {
     flexDirection: 'row',
     gap: 10,
+    marginTop: 4,
   },
   cancelBtn: {
     flex: 1,

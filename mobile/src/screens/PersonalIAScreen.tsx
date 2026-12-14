@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -6,105 +6,164 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Modal,
   ActivityIndicator,
   Alert,
   Platform,
   StatusBar,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
+import Svg, { Path, Circle, Polygon } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
+import { RitmaAmbientBackground } from '../components/RitmaAmbientBackground';
 
-type GoalOption = 'Ganhar força' | 'Hipertrofia' | 'Emagrecimento' | 'Condicionamento';
-type DietStyleOption =
-  | 'Refeições simples, sem restrições'
-  | 'Foco em alta proteína'
-  | 'Vegetariano'
-  | 'Sem lactose';
-
-interface GeneratedExercise {
-  exercise_name: string;
-  muscle_group: string;
-  sets: number;
-  reps: string;
-  rest_seconds: number;
-  notes?: string;
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  structured_plan?: any | null;
 }
 
-interface GeneratedWorkout {
-  title: string;
-  focus_muscle: string;
-  estimated_minutes: number;
-  exercises: GeneratedExercise[];
+function RitmaHeaderLogo() {
+  return (
+    <Svg width={36} height={36} viewBox="0 0 116 116" fill="none">
+      <Circle cx={58} cy={58} r={52} fill={ritmaTheme.colors.forest} />
+      <Path
+        d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={11}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M46 63C54.5 63 59.5 57.2 63 48.5"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={9.5}
+        strokeLinecap="round"
+      />
+      <Circle cx={75} cy={68} r={5.5} fill="#F3F6F1" />
+    </Svg>
+  );
 }
 
-interface GeneratedMeal {
-  meal_name: string;
-  time_label: string;
-  total_calories: number;
-  foods: { name: string; qty: string; kcal: number }[];
+function HeroDiagonalStripes() {
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Svg width="100%" height="100%" viewBox="0 0 340 200" preserveAspectRatio="none">
+        <Polygon points="235,0 265,0 185,200 155,200" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="285,0 315,0 235,200 205,200" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="335,0 365,0 285,200 255,200" fill="rgba(255, 255, 255, 0.03)" />
+      </Svg>
+    </View>
+  );
 }
 
-interface GeneratedPlan {
-  summaryTitle: string;
-  workoutHeadline: string;
-  workoutDescription: string;
-  workouts: GeneratedWorkout[];
-  dietHeadline: string;
-  dietDescription: string;
-  dietExample: string;
-  diet: {
-    title: string;
-    calories_target: number;
-    protein_g: number;
-    carbs_g: number;
-    fats_g: number;
-    water_ml_target: number;
-    meals: GeneratedMeal[];
+/**
+ * Renderiza **negrito** e listas com marcadores visuais limpos dentro do balão do chat
+ */
+function FormattedChatText({ text, isUser }: { text: string; isUser: boolean }) {
+  const lines = text.split('\n');
+
+  const renderInlineBold = (lineText: string) => {
+    const parts = lineText.split(/(\*\*.*?\*\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return (
+          <Text
+            key={idx}
+            style={isUser ? styles.userTextBold : styles.assistantTextBold}
+          >
+            {part.slice(2, -2)}
+          </Text>
+        );
+      }
+      return <Text key={idx}>{part}</Text>;
+    });
   };
+
+  return (
+    <View style={styles.formattedTextContainer}>
+      {lines.map((line, index) => {
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return <View key={index} style={styles.paragraphSpacer} />;
+        }
+
+        const bulletMatch = trimmed.match(/^([-*•]|\d+\.)\s+(.*)$/);
+        if (bulletMatch) {
+          const marker = bulletMatch[1];
+          const body = bulletMatch[2];
+          const isNumbered = /^\d+\./.test(marker);
+
+          return (
+            <View key={index} style={styles.bulletRow}>
+              {isNumbered ? (
+                <Text
+                  style={[
+                    styles.bulletNumber,
+                    isUser && { color: ritmaTheme.colors.lime },
+                  ]}
+                >
+                  {marker}
+                </Text>
+              ) : (
+                <View
+                  style={[
+                    styles.bulletDot,
+                    isUser && { backgroundColor: ritmaTheme.colors.lime },
+                  ]}
+                />
+              )}
+              <Text style={[isUser ? styles.userText : styles.assistantText, styles.flex]}>
+                {renderInlineBold(body)}
+              </Text>
+            </View>
+          );
+        }
+
+        return (
+          <Text key={index} style={isUser ? styles.userText : styles.assistantText}>
+            {renderInlineBold(line)}
+          </Text>
+        );
+      })}
+    </View>
+  );
 }
 
-const GOAL_OPTIONS: GoalOption[] = [
-  'Ganhar força',
-  'Hipertrofia',
-  'Emagrecimento',
-  'Condicionamento',
+const QUICK_SUGGESTIONS: {
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}[] = [
+  { label: 'Quero ganhar massa muscular', icon: 'barbell-outline' },
+  { label: 'Meu foco é emagrecimento', icon: 'flame-outline' },
+  { label: 'Treino 4x na semana, 60 min', icon: 'calendar-outline' },
+  { label: 'Pode gerar meu plano completo', icon: 'sparkles-outline' },
 ];
 
-const DAYS_OPTIONS = [3, 4, 5];
-const DURATION_OPTIONS = [45, 60, 75];
-
-const DIET_OPTIONS: DietStyleOption[] = [
-  'Refeições simples, sem restrições',
-  'Foco em alta proteína',
-  'Vegetariano',
-  'Sem lactose',
-];
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export default function PersonalIAScreen({ navigation }: any) {
-  const [step, setStep] = useState<'preferences' | 'review'>('preferences');
-  const [generating, setGenerating] = useState(false);
-  const [applying, setApplying] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [inputText, setInputText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [applyingPlanId, setApplyingPlanId] = useState<string | null>(null);
+  const [userProfile, setUserProfile] = useState<any>(null);
 
-  // Preferências do aluno
-  const [goal, setGoal] = useState<GoalOption>('Ganhar força');
-  const [daysPerWeek, setDaysPerWeek] = useState<number>(3);
-  const [sessionMinutes, setSessionMinutes] = useState<number>(60);
-  const [dietStyle, setDietStyle] = useState<DietStyleOption>(
-    'Refeições simples, sem restrições'
-  );
-  const [extraNotes, setExtraNotes] = useState<string>('');
+  const [lockInfo, setLockInfo] = useState<{
+    isLocked: boolean;
+    unlockDateLabel: string;
+    daysRemaining: number;
+  }>({
+    isLocked: false,
+    unlockDateLabel: '',
+    daysRemaining: 0,
+  });
 
-  // Modal de edição rápida de preferência
-  const [activeModal, setActiveModal] = useState<
-    'goal' | 'availability' | 'diet' | null
-  >(null);
-
-  // Plano sugerido aguardando aprovação
-  const [suggestedPlan, setSuggestedPlan] = useState<GeneratedPlan | null>(null);
+  const scrollViewRef = useRef<ScrollView>(null);
 
   const showMessage = (title: string, message: string, onOk?: () => void) => {
     if (Platform.OS === 'web') {
@@ -115,685 +174,192 @@ export default function PersonalIAScreen({ navigation }: any) {
     }
   };
 
-  // Carrega preferências já salvas em profiles ao abrir a tela
-  const loadSavedPreferences = async () => {
+  const evaluateCooldown = (lastPlanIso?: string | null) => {
+    if (!lastPlanIso) {
+      setLockInfo({ isLocked: false, unlockDateLabel: '', daysRemaining: 0 });
+      return;
+    }
+
+    const lastMs = new Date(lastPlanIso).getTime();
+    const unlockMs = lastMs + SEVEN_DAYS_MS;
+    const nowMs = Date.now();
+
+    if (nowMs < unlockMs) {
+      const unlockDate = new Date(unlockMs);
+      const formatted = unlockDate.toLocaleDateString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+      });
+      const daysLeft = Math.max(1, Math.ceil((unlockMs - nowMs) / (24 * 60 * 60 * 1000)));
+      setLockInfo({
+        isLocked: true,
+        unlockDateLabel: formatted,
+        daysRemaining: daysLeft,
+      });
+    } else {
+      setLockInfo({ isLocked: false, unlockDateLabel: '', daysRemaining: 0 });
+    }
+  };
+
+  const loadChatAndProfile = useCallback(async () => {
     try {
       const {
         data: { user },
       } = await supabase.auth.getUser();
       if (!user) return;
 
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('goal, weekly_frequency, diet_restrictions')
-        .eq('id', user.id)
-        .single();
+      const [{ data: profile }, { data: history }] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select(
+            'full_name, goal, weight_kg, height_cm, age, gender, weekly_frequency, experience_level, diet_restrictions, physical_limitations, last_plan_generated_at'
+          )
+          .eq('id', user.id)
+          .maybeSingle(),
+        supabase
+          .from('ai_chat_messages')
+          .select('id, role, content, structured_plan')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: true })
+          .limit(30),
+      ]);
 
-      if (profile) {
-        if (profile.goal && GOAL_OPTIONS.includes(profile.goal as GoalOption)) {
-          setGoal(profile.goal as GoalOption);
-        }
-        if (profile.weekly_frequency && [3, 4, 5].includes(profile.weekly_frequency)) {
-          setDaysPerWeek(profile.weekly_frequency);
-        }
-        if (
-          profile.diet_restrictions &&
-          DIET_OPTIONS.includes(profile.diet_restrictions as DietStyleOption)
-        ) {
-          setDietStyle(profile.diet_restrictions as DietStyleOption);
-        }
+      setUserProfile(profile);
+      evaluateCooldown(profile?.last_plan_generated_at);
+
+      if (history && history.length > 0) {
+        setMessages(history as ChatMessage[]);
+      } else {
+        const firstName = profile?.full_name ? profile.full_name.split(' ')[0] : 'Atleta';
+        const hasMetrics = profile?.weight_kg && profile?.height_cm;
+
+        const welcomeText = hasMetrics
+          ? `Olá, **${firstName}**! Já vi que você tem **${profile.height_cm} cm** e **${profile.weight_kg} kg**.\n\nQual é o seu objetivo atual, quantos dias na semana pretende treinar e você possui alguma restrição física ou lesão?`
+          : `Olá, **${firstName}**! Sou seu Personal e Nutricionista do **ritma.** ⚡\n\nPara montar um treino e uma dieta sob medida, me conta:\n- Qual é o seu **principal objetivo** hoje (hipertrofia, emagrecimento, força)?\n- Quais são sua **idade, peso e altura**?\n- Tem alguma **lesão ou limitação física**?`;
+
+        setMessages([
+          {
+            id: 'welcome-msg',
+            role: 'assistant',
+            content: welcomeText,
+          },
+        ]);
       }
     } catch (error) {
-      console.log('Erro ao carregar preferências do perfil:', error);
+      console.log('Erro ao carregar chat IA:', error);
     }
-  };
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadSavedPreferences();
-    }, [])
+      loadChatAndProfile();
+    }, [loadChatAndProfile])
   );
 
-  // Gera o plano estruturado (treino + dieta) com base nas escolhas do aluno
-  const buildPlanFromPreferences = (): GeneratedPlan => {
-    const isStrength = goal === 'Ganhar força';
-    const isFatLoss = goal === 'Emagrecimento';
-    const repsRange = isStrength ? '6–8' : isFatLoss ? '12–15' : '8–12';
-    const restTime = isStrength ? 90 : 60;
+  const handleSendMessage = async (customText?: string) => {
+    if (lockInfo.isLocked) return;
 
-    let workouts: GeneratedWorkout[] = [];
+    const textToSend = (customText ?? inputText).trim();
+    if (!textToSend || sending) return;
 
-    if (daysPerWeek === 3) {
-      workouts = [
-        {
-          title: isStrength ? 'Força total' : 'Corpo inteiro A',
-          focus_muscle: 'Corpo inteiro',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Agachamento livre',
-              muscle_group: 'Pernas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-              notes: 'Mantenha o tronco firme e desça com controle.',
-            },
-            {
-              exercise_name: 'Supino reto com halteres',
-              muscle_group: 'Peito',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Remada curvada com halteres',
-              muscle_group: 'Costas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Elevação lateral',
-              muscle_group: 'Ombros',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Prancha abdominal',
-              muscle_group: 'Core',
-              sets: 3,
-              reps: '45 seg',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Parte superior',
-          focus_muscle: 'Peito, costas e ombros',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Puxada frontal na polia',
-              muscle_group: 'Costas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Supino inclinado com halteres',
-              muscle_group: 'Peito',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Desenvolvimento com halteres',
-              muscle_group: 'Ombros',
-              sets: 3,
-              reps: repsRange,
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Rosca direta com barra',
-              muscle_group: 'Bíceps',
-              sets: 3,
-              reps: '10–12',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Tríceps corda na polia',
-              muscle_group: 'Tríceps',
-              sets: 3,
-              reps: '10–12',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Pernas e core',
-          focus_muscle: 'Quadríceps, posterior e abdômen',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Leg press 45°',
-              muscle_group: 'Pernas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Levantamento terra romeno',
-              muscle_group: 'Posterior',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Cadeira extensora',
-              muscle_group: 'Quadríceps',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Panturrilha em pé',
-              muscle_group: 'Panturrilhas',
-              sets: 4,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Abdominal infra no solo',
-              muscle_group: 'Core',
-              sets: 3,
-              reps: '15 reps',
-              rest_seconds: 45,
-            },
-          ],
-        },
-      ];
-    } else if (daysPerWeek === 4) {
-      workouts = [
-        {
-          title: 'Superior A (Empurrar)',
-          focus_muscle: 'Peito, ombros e tríceps',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Supino reto com barra',
-              muscle_group: 'Peito',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Supino inclinado com halteres',
-              muscle_group: 'Peito',
-              sets: 3,
-              reps: repsRange,
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Desenvolvimento com halteres',
-              muscle_group: 'Ombros',
-              sets: 3,
-              reps: '8–12',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Elevação lateral',
-              muscle_group: 'Ombros',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Tríceps testa com halteres',
-              muscle_group: 'Tríceps',
-              sets: 3,
-              reps: '10–12',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Inferior A (Quadríceps)',
-          focus_muscle: 'Pernas e core',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Agachamento livre',
-              muscle_group: 'Pernas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Leg press 45°',
-              muscle_group: 'Pernas',
-              sets: 4,
-              reps: '10–12',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Cadeira extensora',
-              muscle_group: 'Quadríceps',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Panturrilha sentada',
-              muscle_group: 'Panturrilhas',
-              sets: 4,
-              reps: '15 reps',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Prancha abdominal',
-              muscle_group: 'Core',
-              sets: 3,
-              reps: '45 seg',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Superior B (Puxar)',
-          focus_muscle: 'Costas e bíceps',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Puxada frontal na polia',
-              muscle_group: 'Costas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Remada baixa no triângulo',
-              muscle_group: 'Costas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Crucifixo inverso',
-              muscle_group: 'Posterior de ombro',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Rosca alternada com halteres',
-              muscle_group: 'Bíceps',
-              sets: 3,
-              reps: '10–12',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Inferior B (Posterior)',
-          focus_muscle: 'Posterior, glúteos e core',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Levantamento terra romeno',
-              muscle_group: 'Posterior',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Mesa flexora',
-              muscle_group: 'Posterior',
-              sets: 4,
-              reps: '10–12',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Afundo com halteres',
-              muscle_group: 'Glúteos e pernas',
-              sets: 3,
-              reps: '10 cada',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Abdominal supra',
-              muscle_group: 'Core',
-              sets: 3,
-              reps: '15 reps',
-              rest_seconds: 45,
-            },
-          ],
-        },
-      ];
-    } else {
-      workouts = [
-        {
-          title: 'Peito e tríceps',
-          focus_muscle: 'Peitoral e tríceps',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Supino reto com barra',
-              muscle_group: 'Peito',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Supino inclinado com halteres',
-              muscle_group: 'Peito',
-              sets: 3,
-              reps: '8–12',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Crucifixo na máquina',
-              muscle_group: 'Peito',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Tríceps corda na polia',
-              muscle_group: 'Tríceps',
-              sets: 3,
-              reps: '10–12',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Costas e bíceps',
-          focus_muscle: 'Dorsais e bíceps',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Puxada frontal na polia',
-              muscle_group: 'Costas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Remada curvada',
-              muscle_group: 'Costas',
-              sets: 4,
-              reps: '8–12',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Pulldown na polia',
-              muscle_group: 'Costas',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Rosca direta com barra',
-              muscle_group: 'Bíceps',
-              sets: 3,
-              reps: '10–12',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Pernas completo',
-          focus_muscle: 'Quadríceps e posterior',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Agachamento livre',
-              muscle_group: 'Pernas',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: restTime,
-            },
-            {
-              exercise_name: 'Leg press 45°',
-              muscle_group: 'Pernas',
-              sets: 4,
-              reps: '10–12',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Mesa flexora',
-              muscle_group: 'Posterior',
-              sets: 3,
-              reps: '10–12',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Panturrilha em pé',
-              muscle_group: 'Panturrilhas',
-              sets: 4,
-              reps: '15 reps',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Ombros e core',
-          focus_muscle: 'Deltoides e abdômen',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Desenvolvimento com halteres',
-              muscle_group: 'Ombros',
-              sets: 4,
-              reps: repsRange,
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Elevação lateral',
-              muscle_group: 'Ombros',
-              sets: 4,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Crucifixo inverso',
-              muscle_group: 'Posterior de ombro',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Prancha abdominal',
-              muscle_group: 'Core',
-              sets: 3,
-              reps: '45 seg',
-              rest_seconds: 45,
-            },
-          ],
-        },
-        {
-          title: 'Condicionamento e força',
-          focus_muscle: 'Full body metabólico',
-          estimated_minutes: sessionMinutes,
-          exercises: [
-            {
-              exercise_name: 'Levantamento terra romeno',
-              muscle_group: 'Posterior',
-              sets: 4,
-              reps: '8–10',
-              rest_seconds: 60,
-            },
-            {
-              exercise_name: 'Flexão de braços',
-              muscle_group: 'Peito',
-              sets: 3,
-              reps: '12–15',
-              rest_seconds: 45,
-            },
-            {
-              exercise_name: 'Remada unilateral com halter',
-              muscle_group: 'Costas',
-              sets: 3,
-              reps: '10 cada',
-              rest_seconds: 45,
-            },
-          ],
-        },
-      ];
-    }
+    setInputText('');
+    setSending(true);
 
-    // Cálculo de calorias e refeições de acordo com objetivo e restrição
-    const caloriesTarget = isFatLoss ? 1850 : isStrength ? 2350 : 2200;
-    const proteinTarget = isFatLoss ? 160 : 170;
-    const fatsTarget = 60;
-    const carbsTarget = Math.max(
-      120,
-      Math.round((caloriesTarget - proteinTarget * 4 - fatsTarget * 9) / 4)
-    );
-
-    const isVeg = dietStyle === 'Vegetariano';
-    const isLactoseFree = dietStyle === 'Sem lactose';
-
-    const meals: GeneratedMeal[] = [
-      {
-        meal_name: 'Café da manhã',
-        time_label: '07:30',
-        total_calories: 420,
-        foods: isVeg
-          ? [
-              { name: 'Pão integral', qty: '2 fatias', kcal: 140 },
-              { name: 'Ovos mexidos', qty: '3 unid.', kcal: 210 },
-              { name: 'Banana prata', qty: '1 unid.', kcal: 70 },
-            ]
-          : [
-              {
-                name: isLactoseFree ? 'Iogurte zero lactose' : 'Iogurte natural',
-                qty: '170 g',
-                kcal: 110,
-              },
-              { name: 'Aveia em flocos', qty: '30 g', kcal: 115 },
-              { name: 'Banana fatiada', qty: '1 unid.', kcal: 95 },
-              { name: 'Ovos cozidos', qty: '2 unid.', kcal: 140 },
-            ],
-      },
-      {
-        meal_name: 'Almoço',
-        time_label: '12:30',
-        total_calories: 680,
-        foods: isVeg
-          ? [
-              { name: 'Arroz integral', qty: '150 g', kcal: 190 },
-              { name: 'Feijão carioca', qty: '120 g', kcal: 110 },
-              { name: 'Tofu grelhado ou grão-de-bico', qty: '160 g', kcal: 240 },
-              { name: 'Legumes salteados', qty: '120 g', kcal: 90 },
-            ]
-          : [
-              { name: 'Arroz branco ou integral', qty: '160 g', kcal: 205 },
-              { name: 'Feijão', qty: '100 g', kcal: 95 },
-              { name: 'Peito de frango grelhado', qty: '160 g', kcal: 265 },
-              { name: 'Salada e legumes', qty: '150 g', kcal: 65 },
-            ],
-      },
-      {
-        meal_name: 'Lanche',
-        time_label: '16:30',
-        total_calories: 380,
-        foods: [
-          { name: 'Pão integral', qty: '2 fatias', kcal: 140 },
-          {
-            name: isVeg
-              ? 'Pasta de amendoim integral'
-              : isLactoseFree
-                ? 'Frango desfiado'
-                : 'Queijo minas frescal',
-            qty: '60 g',
-            kcal: 150,
-          },
-          { name: 'Maçã ou mamão', qty: '1 porção', kcal: 90 },
-        ],
-      },
-      {
-        meal_name: 'Jantar',
-        time_label: '20:30',
-        total_calories: 560,
-        foods: isVeg
-          ? [
-              { name: 'Omelete de 3 ovos com legumes', qty: '1 prato', kcal: 280 },
-              { name: 'Batata-doce cozida', qty: '150 g', kcal: 130 },
-              { name: 'Salada verde com azeite', qty: '1 prato', kcal: 110 },
-            ]
-          : [
-              { name: 'Patinho moído ou tilápia', qty: '160 g', kcal: 270 },
-              { name: 'Batata-doce ou arroz', qty: '140 g', kcal: 170 },
-              { name: 'Brócolis e salada', qty: '150 g', kcal: 70 },
-            ],
-      },
-    ];
-
-    const splitPreview = workouts
-      .map((w, idx) => {
-        const dayNames = ['Seg.', 'Qua.', 'Sex.', 'Sáb.', 'Dom.'];
-        return `${dayNames[idx] || `Dia ${idx + 1}`} • ${w.title}`;
-      })
-      .join('\n');
-
-    return {
-      summaryTitle: `${goal} • ${daysPerWeek} dias por semana`,
-      workoutHeadline: `${goal.replace('Ganhar ', '')} em ${daysPerWeek} dias`,
-      workoutDescription: `Sessões de até ${sessionMinutes} minutos.`,
-      workouts,
-      dietHeadline: 'Refeições simples',
-      dietDescription: '4 refeições por dia, com opções de troca.',
-      dietExample: isVeg
-        ? 'Exemplo no almoço: tofu grelhado, arroz, feijão e legumes.'
-        : 'Exemplo no almoço: frango, arroz e legumes.',
-      diet: {
-        title: `Plano ${goal} (${dietStyle})`,
-        calories_target: caloriesTarget,
-        protein_g: proteinTarget,
-        carbs_g: carbsTarget,
-        fats_g: fatsTarget,
-        water_ml_target: 2000,
-        meals,
-      },
+    const tempUserMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: textToSend,
     };
-  };
 
-  // Passo 1 -> Gera sugestão e registra no histórico de IA
-  const handleGenerateSuggestion = async () => {
-    setGenerating(true);
+    const updatedHistory = [...messages, tempUserMsg];
+    setMessages(updatedHistory);
+
+    setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 100);
+
     try {
       const {
         data: { user },
       } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) throw new Error('Usuário não autenticado');
 
-      const plan = buildPlanFromPreferences();
+      await supabase.from('ai_chat_messages').insert({
+        user_id: user.id,
+        role: 'user',
+        content: textToSend,
+      });
 
-      // Salva preferências no perfil
-      await supabase
-        .from('profiles')
-        .update({
-          goal,
-          weekly_frequency: daysPerWeek,
-          diet_restrictions: dietStyle,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', user.id);
-
-      // Grava a interação e o JSON estruturado em ai_chat_messages
-      const promptSummary = `Objetivo: ${goal} | ${daysPerWeek}x na semana (${sessionMinutes} min) | ${dietStyle}${
-        extraNotes.trim() ? ` | Obs: ${extraNotes.trim()}` : ''
-      }`;
-
-      await supabase.from('ai_chat_messages').insert([
-        {
-          user_id: user.id,
-          role: 'user',
-          content: promptSummary,
+      const { data, error } = await supabase.functions.invoke('hyper-task', {
+        body: {
+          messages: updatedHistory.slice(-12).map(m => ({
+            role: m.role,
+            content: m.content,
+          })),
+          profile: userProfile,
         },
-        {
+      });
+
+      if (error) {
+        let serverDetail = error.message;
+        try {
+          if (error.context && typeof error.context.json === 'function') {
+            const errJson = await error.context.json();
+            if (errJson?.error) serverDetail = errJson.error;
+          }
+        } catch {}
+        throw new Error(serverDetail);
+      }
+
+      const assistantReply = data?.reply || 'Não consegui responder agora. Tente novamente.';
+      const structuredPlan = data?.structured_plan || null;
+
+      const { data: savedAssistantMsg } = await supabase
+        .from('ai_chat_messages')
+        .insert({
           user_id: user.id,
           role: 'assistant',
-          content: `Sugestão gerada: ${plan.summaryTitle}`,
-          structured_plan: plan,
+          content: assistantReply,
+          structured_plan: structuredPlan,
+        })
+        .select('id, role, content, structured_plan')
+        .single();
+
+      setMessages(prev => [
+        ...prev,
+        savedAssistantMsg || {
+          id: `assistant-${Date.now()}`,
+          role: 'assistant',
+          content: assistantReply,
+          structured_plan: structuredPlan,
         },
       ]);
-
-      setSuggestedPlan(plan);
-      setStep('review');
-    } catch (error: any) {
-      showMessage('Erro ao gerar plano', error.message || 'Tente novamente em instantes.');
+    } catch (err: any) {
+      console.error('Erro na Edge Function:', err);
+      setMessages(prev => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          content: `Ops! Não consegui processar sua mensagem (${err?.message || 'Erro de conexão'}). Verifique se o segredo **GEMINI_API_KEY** está configurado no Supabase.`,
+        },
+      ]);
     } finally {
-      setGenerating(false);
+      setSending(false);
+      setTimeout(() => {
+        scrollViewRef.current?.scrollToEnd({ animated: true });
+      }, 150);
     }
   };
 
-  // Passo 2 -> Grava de fato nas tabelas workouts, workout_exercises, diets e diet_meals
-  const handleApplyPlan = async () => {
-    if (!suggestedPlan) return;
-    setApplying(true);
+  const handleClearChat = async () => {
+    if (lockInfo.isLocked) {
+      showMessage(
+        'Plano em adaptação',
+        `Você já gerou seu plano recentemente. O chat será liberado novamente em ${lockInfo.unlockDateLabel} (após 7 dias) para novas atualizações.`
+      );
+      return;
+    }
 
     try {
       const {
@@ -801,866 +367,756 @@ export default function PersonalIAScreen({ navigation }: any) {
       } = await supabase.auth.getUser();
       if (!user) return;
 
-      // 1. Desativa treinos anteriores e insere os novos
-      await supabase
-        .from('workouts')
-        .update({ is_active: false })
-        .eq('user_id', user.id)
-        .eq('is_active', true);
+      await supabase.from('ai_chat_messages').delete().eq('user_id', user.id);
+      setMessages([
+        {
+          id: `reset-${Date.now()}`,
+          role: 'assistant',
+          content:
+            'Conversa reiniciada! Me diga seu **objetivo**, **peso**, **altura** e **quantos dias** quer treinar para montarmos seu novo plano.',
+        },
+      ]);
+    } catch (error) {
+      console.log('Erro ao limpar chat:', error);
+    }
+  };
 
-      for (let i = 0; i < suggestedPlan.workouts.length; i++) {
-        const w = suggestedPlan.workouts[i];
-        const { data: insertedWorkout, error: workoutErr } = await supabase
+  const handleApplyPlan = async (msgId: string, plan: any) => {
+    if (!plan || applyingPlanId) return;
+    setApplyingPlanId(msgId);
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) throw new Error('Usuário não autenticado');
+
+      const nowIso = new Date().toISOString();
+
+      const resolvedFullName =
+        userProfile?.full_name ||
+        user.user_metadata?.full_name ||
+        (user.email ? user.email.split('@')[0] : 'Atleta');
+
+      const { error: profileErr } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            id: user.id,
+            full_name: resolvedFullName,
+            ...(plan.profile_update || {}),
+            last_plan_generated_at: nowIso,
+            updated_at: nowIso,
+          },
+          { onConflict: 'id' }
+        );
+
+      if (profileErr) throw profileErr;
+
+      if (Array.isArray(plan.workouts) && plan.workouts.length > 0) {
+        await supabase
           .from('workouts')
+          .update({ is_active: false })
+          .eq('user_id', user.id)
+          .eq('is_active', true);
+
+        for (let i = 0; i < plan.workouts.length; i++) {
+          const w = plan.workouts[i];
+          const { data: insertedWorkout, error: wErr } = await supabase
+            .from('workouts')
+            .insert({
+              user_id: user.id,
+              title: w.title,
+              focus_muscle: w.focus_muscle || 'Geral',
+              estimated_minutes: w.estimated_minutes || 50,
+              order_index: i,
+              is_active: true,
+              generated_by_ai: true,
+            })
+            .select('id')
+            .single();
+
+          if (wErr) throw wErr;
+
+          if (insertedWorkout && Array.isArray(w.exercises) && w.exercises.length > 0) {
+            const exRows = w.exercises.map((ex: any, exIdx: number) => ({
+              workout_id: insertedWorkout.id,
+              exercise_name: ex.exercise_name,
+              muscle_group: ex.muscle_group || 'Geral',
+              sets: ex.sets || 3,
+              reps: ex.reps || '10-12',
+              rest_seconds: ex.rest_seconds || 60,
+              notes: ex.notes || null,
+              order_index: exIdx,
+            }));
+
+            const { error: exErr } = await supabase.from('workout_exercises').insert(exRows);
+            if (exErr) throw exErr;
+          }
+        }
+      }
+
+      if (plan.diet) {
+        await supabase
+          .from('diets')
+          .update({ is_active: false })
+          .eq('user_id', user.id)
+          .eq('is_active', true);
+
+        const { data: insertedDiet, error: dErr } = await supabase
+          .from('diets')
           .insert({
             user_id: user.id,
-            title: w.title,
-            focus_muscle: w.focus_muscle,
-            estimated_minutes: w.estimated_minutes,
-            order_index: i,
+            title: plan.diet.title || 'Plano Personalizado IA',
+            calories_target: plan.diet.calories_target || 2000,
+            protein_g: plan.diet.protein_g || 150,
+            carbs_g: plan.diet.carbs_g || 200,
+            fats_g: plan.diet.fats_g || 60,
+            water_ml_target: plan.diet.water_ml_target || 2000,
             is_active: true,
-            generated_by_ai: true,
           })
           .select('id')
           .single();
 
-        if (workoutErr) throw workoutErr;
+        if (dErr) throw dErr;
 
-        if (insertedWorkout && w.exercises.length > 0) {
-          const exercisesRows = w.exercises.map((ex, exIdx) => ({
-            workout_id: insertedWorkout.id,
-            exercise_name: ex.exercise_name,
-            muscle_group: ex.muscle_group,
-            sets: ex.sets,
-            reps: ex.reps,
-            rest_seconds: ex.rest_seconds,
-            notes: ex.notes || null,
-            order_index: exIdx,
+        if (insertedDiet && Array.isArray(plan.diet.meals) && plan.diet.meals.length > 0) {
+          const mealRows = plan.diet.meals.map((m: any, mIdx: number) => ({
+            diet_id: insertedDiet.id,
+            meal_name: m.meal_name,
+            time_label: m.time_label || '',
+            foods: Array.isArray(m.foods) ? m.foods : [],
+            total_calories: m.total_calories || 0,
+            order_index: mIdx,
           }));
 
-          const { error: exErr } = await supabase
-            .from('workout_exercises')
-            .insert(exercisesRows);
-
-          if (exErr) throw exErr;
+          const { error: mErr } = await supabase.from('diet_meals').insert(mealRows);
+          if (mErr) throw mErr;
         }
       }
 
-      // 2. Desativa dietas anteriores e insere a nova dieta + refeições
-      await supabase
-        .from('diets')
-        .update({ is_active: false })
-        .eq('user_id', user.id)
-        .eq('is_active', true);
+      setUserProfile((prev: any) => ({
+        ...(prev || {}),
+        ...(plan.profile_update || {}),
+        last_plan_generated_at: nowIso,
+      }));
+      evaluateCooldown(nowIso);
 
-      const { data: insertedDiet, error: dietErr } = await supabase
-        .from('diets')
-        .insert({
-          user_id: user.id,
-          title: suggestedPlan.diet.title,
-          calories_target: suggestedPlan.diet.calories_target,
-          protein_g: suggestedPlan.diet.protein_g,
-          carbs_g: suggestedPlan.diet.carbs_g,
-          fats_g: suggestedPlan.diet.fats_g,
-          water_ml_target: suggestedPlan.diet.water_ml_target,
-          is_active: true,
-          generated_by_ai: true,
-        })
-        .select('id')
-        .single();
+      const unlockDateStr = new Date(Date.now() + SEVEN_DAYS_MS).toLocaleDateString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+      });
 
-      if (dietErr) throw dietErr;
+      await supabase.from('ai_chat_messages').insert({
+        user_id: user.id,
+        role: 'assistant',
+        content: `Plano aplicado com sucesso! ⚡ Siga essa rotina pelos próximos **7 dias** para o seu corpo responder bem. O chat será liberado novamente em **${unlockDateStr}** caso precise ajustar algo.`,
+      });
 
-      if (insertedDiet && suggestedPlan.diet.meals.length > 0) {
-        const mealsRows = suggestedPlan.diet.meals.map((m, mIdx) => ({
-          diet_id: insertedDiet.id,
-          meal_name: m.meal_name,
-          time_label: m.time_label,
-          foods: m.foods,
-          total_calories: m.total_calories,
-          order_index: mIdx,
-        }));
-
-        const { error: mealsErr } = await supabase.from('diet_meals').insert(mealsRows);
-        if (mealsErr) throw mealsErr;
-      }
-
-      setStep('preferences');
       showMessage(
-        'Plano aplicado!',
-        'Seu treino e sua alimentação já estão ativos na tela Hoje.',
+        'Plano ativado!',
+        `Seu treino e dieta já estão ativos. O chat ficará bloqueado até ${unlockDateStr} (7 dias) para você focar na execução do plano.`,
         () => navigation.navigate('Hoje')
       );
     } catch (error: any) {
-      console.error('Erro ao aplicar plano:', error);
-      showMessage('Erro ao aplicar', error.message || 'Não foi possível salvar o novo plano.');
+      console.error('Erro ao aplicar plano da IA:', error);
+      showMessage('Erro ao aplicar', error.message || 'Não foi possível salvar o plano.');
     } finally {
-      setApplying(false);
+      setApplyingPlanId(null);
     }
   };
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+      <StatusBar barStyle="dark-content" backgroundColor="#F3F6F1" />
+      <RitmaAmbientBackground />
 
-      {/* TOP BAR EDITORIAL RITMA. */}
+      {/* TOP BAR */}
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
-          <View style={styles.brandMark}>
-            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
+          <RitmaHeaderLogo />
+          <View>
+            <View style={styles.titleBadgeRow}>
+              <Text style={styles.brandText}>Personal IA</Text>
+              <View style={styles.onlinePill}>
+                <View style={styles.onlineDot} />
+                <Text style={styles.onlineText}>ONLINE</Text>
+              </View>
+            </View>
+            <Text style={styles.brandSub}>Treino e nutrição sob medida</Text>
           </View>
-          <Text style={styles.brandText}>ritma.</Text>
         </View>
 
         <TouchableOpacity
-          style={styles.profileButton}
-          onPress={() => navigation.navigate('Perfil')}
-          activeOpacity={0.8}
+          style={styles.resetChatBtn}
+          onPress={handleClearChat}
+          activeOpacity={0.85}
         >
-          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
+          <Ionicons
+            name={lockInfo.isLocked ? 'lock-closed-outline' : 'refresh-outline'}
+            size={18}
+            color={ritmaTheme.colors.forest}
+          />
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
       >
-        {step === 'preferences' ? (
-          /* ================================================================= */
-          /* TELA 1: SEU PLANO COM IA (PREFERÊNCIAS)                           */
-          /* ================================================================= */
-          <View>
-            <View style={styles.headerSection}>
-              <Text style={styles.overline}>ASSISTENTE RITMA</Text>
-              <Text style={styles.pageTitle}>Seu plano com IA</Text>
-              <Text style={styles.pageSubtitle}>Ajuste o treino e a alimentação à sua rotina.</Text>
-            </View>
+        <ScrollView
+          ref={scrollViewRef}
+          contentContainerStyle={styles.chatScrollContent}
+          showsVerticalScrollIndicator={false}
+          onContentSizeChange={() => scrollViewRef.current?.scrollToEnd({ animated: true })}
+        >
+          {messages.map(msg => {
+            const isUser = msg.role === 'user';
+            return (
+              <View key={msg.id} style={styles.messageWrapper}>
+                <View
+                  style={[
+                    styles.bubble,
+                    isUser ? styles.userBubble : styles.assistantBubble,
+                  ]}
+                >
+                  {!isUser && (
+                    <View style={styles.aiHeaderRow}>
+                      <View style={styles.aiAvatarBadge}>
+                        <Ionicons name="sparkles" size={11} color={ritmaTheme.colors.forest} />
+                      </View>
+                      <Text style={styles.aiTagText}>RITMA COACH</Text>
+                    </View>
+                  )}
 
-            {/* HERO CARD VERDE-FLORESTA */}
-            <View style={styles.heroCard}>
-              <View style={styles.heroTopRow}>
-                <View style={styles.heroSparkBox}>
-                  <Ionicons name="sparkles" size={18} color={ritmaTheme.colors.textOnLime} />
+                  <FormattedChatText text={msg.content} isUser={isUser} />
                 </View>
-                <View style={styles.reviewPill}>
-                  <Text style={styles.reviewPillText}>REVISAR ANTES DE APLICAR</Text>
-                </View>
-              </View>
 
-              <Text style={styles.heroTitle}>A rotina mudou?</Text>
-              <Text style={styles.heroSubtitle}>
-                Atualize suas preferências para receber uma nova sugestão de treino e alimentação.
-              </Text>
+                {msg.structured_plan?.ready && (
+                  <View style={styles.planCard}>
+                    <HeroDiagonalStripes />
+
+                    <View style={styles.planCardHeader}>
+                      <View style={styles.planTagPill}>
+                        <Ionicons name="checkmark-done" size={12} color={ritmaTheme.colors.lime} />
+                        <Text style={styles.planCardOverline}>PLANO PRONTO PARA ATIVAR</Text>
+                      </View>
+                      <Text style={styles.planCardTitle}>
+                        {msg.structured_plan.summaryTitle || 'Novo Plano Personalizado'}
+                      </Text>
+                    </View>
+
+                    {Array.isArray(msg.structured_plan.workouts) && (
+                      <View style={styles.planDetailCard}>
+                        <View style={styles.planDetailIcon}>
+                          <Ionicons name="barbell-outline" size={16} color={ritmaTheme.colors.lime} />
+                        </View>
+                        <Text style={styles.planDetailText}>
+                          <Text style={styles.planDetailStrong}>
+                            {msg.structured_plan.workouts.length} fichas de treino:{' '}
+                          </Text>
+                          {msg.structured_plan.workouts.map((w: any) => w.title).join(' • ')}
+                        </Text>
+                      </View>
+                    )}
+
+                    {msg.structured_plan.diet && (
+                      <View style={styles.planDetailCard}>
+                        <View style={styles.planDetailIcon}>
+                          <Ionicons
+                            name="restaurant-outline"
+                            size={16}
+                            color={ritmaTheme.colors.lime}
+                          />
+                        </View>
+                        <Text style={styles.planDetailText}>
+                          <Text style={styles.planDetailStrong}>
+                            {msg.structured_plan.diet.calories_target} kcal/dia:{' '}
+                          </Text>
+                          {msg.structured_plan.diet.protein_g}g prot •{' '}
+                          {msg.structured_plan.diet.carbs_g}g carb •{' '}
+                          {msg.structured_plan.diet.fats_g}g gord
+                        </Text>
+                      </View>
+                    )}
+
+                    <TouchableOpacity
+                      style={styles.applyPlanBtn}
+                      onPress={() => handleApplyPlan(msg.id, msg.structured_plan)}
+                      disabled={applyingPlanId === msg.id}
+                      activeOpacity={0.9}
+                    >
+                      {applyingPlanId === msg.id ? (
+                        <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
+                      ) : (
+                        <>
+                          <Text style={styles.applyPlanBtnText}>Aplicar este plano no app</Text>
+                          <Ionicons
+                            name="arrow-forward"
+                            size={18}
+                            color={ritmaTheme.colors.textOnLime}
+                          />
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            );
+          })}
+
+          {sending && (
+            <View style={[styles.bubble, styles.assistantBubble, styles.typingBubble]}>
+              <View style={styles.aiAvatarBadge}>
+                <ActivityIndicator size="small" color={ritmaTheme.colors.forest} />
+              </View>
+              <Text style={styles.typingText}>Montando resposta personalizada...</Text>
             </View>
+          )}
+        </ScrollView>
 
-            {/* SUAS PREFERÊNCIAS */}
-            <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitle}>Suas preferências</Text>
-              <Text style={styles.sectionCount}>3 itens</Text>
-            </View>
-
-            {/* ITEM 1: OBJETIVO */}
-            <TouchableOpacity
-              style={styles.prefCard}
-              onPress={() => setActiveModal('goal')}
-              activeOpacity={0.85}
-            >
-              <View style={styles.prefIconBox}>
-                <Ionicons
-                  name="radio-button-on-outline"
-                  size={18}
-                  color={ritmaTheme.colors.textPrimary}
-                />
+        {lockInfo.isLocked ? (
+          <View style={styles.lockedFooterWrapper}>
+            <View style={styles.lockedBanner}>
+              <View style={styles.lockedIconBox}>
+                <Ionicons name="lock-closed" size={18} color={ritmaTheme.colors.lime} />
               </View>
-              <View style={styles.prefTextCol}>
-                <Text style={styles.prefLabel}>Objetivo</Text>
-                <Text style={styles.prefValue}>{goal}</Text>
-              </View>
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={ritmaTheme.colors.textMuted}
-              />
-            </TouchableOpacity>
-
-            {/* ITEM 2: DISPONIBILIDADE */}
-            <TouchableOpacity
-              style={styles.prefCard}
-              onPress={() => setActiveModal('availability')}
-              activeOpacity={0.85}
-            >
-              <View style={styles.prefIconBox}>
-                <Ionicons
-                  name="calendar-outline"
-                  size={18}
-                  color={ritmaTheme.colors.textPrimary}
-                />
-              </View>
-              <View style={styles.prefTextCol}>
-                <Text style={styles.prefLabel}>Disponibilidade</Text>
-                <Text style={styles.prefValue}>
-                  {daysPerWeek} dias por semana • até {sessionMinutes} min
+              <View style={styles.lockedTextCol}>
+                <Text style={styles.lockedTitle}>
+                  Plano ativo • Libera em {lockInfo.unlockDateLabel}
+                </Text>
+                <Text style={styles.lockedSub}>
+                  Faltam {lockInfo.daysRemaining}{' '}
+                  {lockInfo.daysRemaining === 1 ? 'dia' : 'dias'} para liberar novas atualizações
+                  no chat.
                 </Text>
               </View>
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={ritmaTheme.colors.textMuted}
-              />
-            </TouchableOpacity>
-
-            {/* ITEM 3: ALIMENTAÇÃO */}
-            <TouchableOpacity
-              style={styles.prefCard}
-              onPress={() => setActiveModal('diet')}
-              activeOpacity={0.85}
-            >
-              <View style={styles.prefIconBox}>
-                <Ionicons
-                  name="restaurant-outline"
-                  size={18}
-                  color={ritmaTheme.colors.textPrimary}
-                />
-              </View>
-              <View style={styles.prefTextCol}>
-                <Text style={styles.prefLabel}>Alimentação</Text>
-                <Text style={styles.prefValue} numberOfLines={1}>
-                  {dietStyle}
-                </Text>
-              </View>
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={ritmaTheme.colors.textMuted}
-              />
-            </TouchableOpacity>
-
-            {/* CAMPO OPCIONAL: QUER CONTAR MAIS ALGUMA COISA? */}
-            <View style={styles.notesCard}>
-              <Text style={styles.notesTitle}>Quer contar mais alguma coisa?</Text>
-              <TextInput
-                style={styles.notesInput}
-                placeholder="Ex.: só tenho halteres em casa hoje."
-                placeholderTextColor={ritmaTheme.colors.textSecondary}
-                value={extraNotes}
-                onChangeText={setExtraNotes}
-                multiline
-              />
             </View>
-
-            {/* BOTÃO GERAR SUGESTÃO */}
-            <TouchableOpacity
-              style={[styles.primaryLimeBtn, generating && styles.btnDisabled]}
-              onPress={handleGenerateSuggestion}
-              disabled={generating}
-              activeOpacity={0.9}
-            >
-              {generating ? (
-                <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
-              ) : (
-                <>
-                  <Text style={styles.primaryLimeBtnText}>Gerar sugestão</Text>
-                  <Ionicons
-                    name="sparkles"
-                    size={18}
-                    color={ritmaTheme.colors.textOnLime}
-                  />
-                </>
-              )}
-            </TouchableOpacity>
-
-            <Text style={styles.footnoteText}>
-              Seu plano atual só muda depois que você aprovar.
-            </Text>
           </View>
         ) : (
-          /* ================================================================= */
-          /* TELA 2: REVISAR SEU PLANO (PRÉ-VISUALIZAÇÃO ANTES DE APLICAR)     */
-          /* ================================================================= */
-          suggestedPlan && (
-            <View>
-              <View style={styles.headerSection}>
-                <Text style={styles.overline}>ASSISTENTE RITMA • REVISÃO</Text>
-                <Text style={styles.pageTitle}>Revise seu plano</Text>
-                <Text style={styles.pageSubtitle}>
-                  Confira a sugestão da IA antes de substituir seu plano atual.
-                </Text>
-              </View>
-
-              {/* BANNER VERDE-CLARO: SUGESTÃO NÃO APLICADA */}
-              <View style={styles.notAppliedBanner}>
-                <Text style={styles.notAppliedOverline}>SUGESTÃO • NÃO APLICADA</Text>
-                <Text style={styles.notAppliedTitle}>{suggestedPlan.summaryTitle}</Text>
-              </View>
-
-              {/* BLOCO 01 / TREINO */}
-              <View style={styles.reviewBlockCard}>
-                <Text style={styles.reviewBlockOverline}>01 / TREINO</Text>
-                <Text style={styles.reviewBlockTitle}>{suggestedPlan.workoutHeadline}</Text>
-                <Text style={styles.reviewBlockSub}>{suggestedPlan.workoutDescription}</Text>
-
-                <View style={styles.splitPreviewBox}>
-                  {suggestedPlan.workouts.map((w, idx) => {
-                    const dayLabels = ['Seg.', 'Qua.', 'Sex.', 'Sáb.', 'Dom.'];
-                    return (
-                      <Text key={idx} style={styles.splitPreviewLine}>
-                        <Text style={styles.splitPreviewDay}>
-                          {dayLabels[idx] || `Dia ${idx + 1}`}
-                        </Text>{' '}
-                        • {w.title} ({w.exercises.length} exerc.)
-                      </Text>
-                    );
-                  })}
-                </View>
-              </View>
-
-              {/* BLOCO 02 / ALIMENTAÇÃO */}
-              <View style={styles.reviewBlockCard}>
-                <Text style={styles.reviewBlockOverline}>02 / ALIMENTAÇÃO</Text>
-                <Text style={styles.reviewBlockTitle}>{suggestedPlan.dietHeadline}</Text>
-                <Text style={styles.reviewBlockSub}>
-                  {suggestedPlan.dietDescription} • {suggestedPlan.diet.calories_target} kcal/dia
-                </Text>
-
-                <View style={styles.splitPreviewBox}>
-                  <Text style={styles.splitPreviewLine}>{suggestedPlan.dietExample}</Text>
-                </View>
-              </View>
-
-              {/* BOTÃO APLICAR ESTE PLANO */}
-              <TouchableOpacity
-                style={[styles.primaryLimeBtn, applying && styles.btnDisabled]}
-                onPress={handleApplyPlan}
-                disabled={applying}
-                activeOpacity={0.9}
+          <View style={styles.activeFooterWrapper}>
+            <View style={styles.quickChipsContainer}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.quickChipsScroll}
               >
-                {applying ? (
-                  <ActivityIndicator color={ritmaTheme.colors.textOnLime} />
-                ) : (
-                  <>
-                    <Text style={styles.primaryLimeBtnText}>Aplicar este plano</Text>
-                    <Ionicons
-                      name="arrow-forward"
-                      size={18}
-                      color={ritmaTheme.colors.textOnLime}
-                    />
-                  </>
-                )}
-              </TouchableOpacity>
+                {QUICK_SUGGESTIONS.map((chip, index) => (
+                  <TouchableOpacity
+                    key={index}
+                    style={styles.quickChip}
+                    onPress={() => handleSendMessage(chip.label)}
+                    disabled={sending}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name={chip.icon} size={14} color={ritmaTheme.colors.forest} />
+                    <Text style={styles.quickChipText}>{chip.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
 
-              {/* LINK VOLTAR PARA EDITAR PREFERÊNCIAS */}
+            <View style={styles.inputBar}>
+              <TextInput
+                style={styles.textInput}
+                placeholder="Ex.: Tenho 27 anos, 1,78m, 82kg e quero hipertrofia..."
+                placeholderTextColor={ritmaTheme.colors.textMuted}
+                value={inputText}
+                onChangeText={setInputText}
+                multiline
+                maxLength={500}
+              />
               <TouchableOpacity
-                style={styles.editPrefsLink}
-                onPress={() => setStep('preferences')}
-                disabled={applying}
+                style={[
+                  styles.sendBtn,
+                  (!inputText.trim() || sending) && styles.sendBtnDisabled,
+                ]}
+                onPress={() => handleSendMessage()}
+                disabled={!inputText.trim() || sending}
+                activeOpacity={0.85}
               >
-                <Text style={styles.editPrefsText}>Editar preferências</Text>
+                <Ionicons name="arrow-up" size={20} color={ritmaTheme.colors.textOnLime} />
               </TouchableOpacity>
             </View>
-          )
-        )}
-      </ScrollView>
-
-      {/* ===================================================================== */}
-      {/* MODAL DE SELEÇÃO DE PREFERÊNCIAS                                      */}
-      {/* ===================================================================== */}
-      <Modal visible={activeModal !== null} transparent animationType="fade">
-        <TouchableOpacity
-          style={styles.modalOverlay}
-          activeOpacity={1}
-          onPress={() => setActiveModal(null)}
-        >
-          <View style={styles.modalSheet} onStartShouldSetResponder={() => true}>
-            {activeModal === 'goal' && (
-              <>
-                <Text style={styles.modalTitle}>Qual é o seu objetivo?</Text>
-                {GOAL_OPTIONS.map(item => {
-                  const selected = goal === item;
-                  return (
-                    <TouchableOpacity
-                      key={item}
-                      style={[styles.optionRow, selected && styles.optionRowSelected]}
-                      onPress={() => {
-                        setGoal(item);
-                        setActiveModal(null);
-                      }}
-                    >
-                      <Text
-                        style={[styles.optionText, selected && styles.optionTextSelected]}
-                      >
-                        {item}
-                      </Text>
-                      {selected && (
-                        <Ionicons
-                          name="checkmark-circle"
-                          size={20}
-                          color={ritmaTheme.colors.forest}
-                        />
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </>
-            )}
-
-            {activeModal === 'availability' && (
-              <>
-                <Text style={styles.modalTitle}>Dias por semana</Text>
-                <View style={styles.chipsRow}>
-                  {DAYS_OPTIONS.map(d => {
-                    const selected = daysPerWeek === d;
-                    return (
-                      <TouchableOpacity
-                        key={d}
-                        style={[styles.chipBtn, selected && styles.chipBtnActive]}
-                        onPress={() => setDaysPerWeek(d)}
-                      >
-                        <Text
-                          style={[styles.chipText, selected && styles.chipTextActive]}
-                        >
-                          {d} dias
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <Text style={[styles.modalTitle, { marginTop: 18 }]}>
-                  Duração máxima por treino
-                </Text>
-                <View style={styles.chipsRow}>
-                  {DURATION_OPTIONS.map(min => {
-                    const selected = sessionMinutes === min;
-                    return (
-                      <TouchableOpacity
-                        key={min}
-                        style={[styles.chipBtn, selected && styles.chipBtnActive]}
-                        onPress={() => setSessionMinutes(min)}
-                      >
-                        <Text
-                          style={[styles.chipText, selected && styles.chipTextActive]}
-                        >
-                          {min} min
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <TouchableOpacity
-                  style={[styles.primaryLimeBtn, { marginTop: 22 }]}
-                  onPress={() => setActiveModal(null)}
-                >
-                  <Text style={styles.primaryLimeBtnText}>Confirmar</Text>
-                  <Ionicons
-                    name="checkmark"
-                    size={18}
-                    color={ritmaTheme.colors.textOnLime}
-                  />
-                </TouchableOpacity>
-              </>
-            )}
-
-            {activeModal === 'diet' && (
-              <>
-                <Text style={styles.modalTitle}>Preferência alimentar</Text>
-                {DIET_OPTIONS.map(item => {
-                  const selected = dietStyle === item;
-                  return (
-                    <TouchableOpacity
-                      key={item}
-                      style={[styles.optionRow, selected && styles.optionRowSelected]}
-                      onPress={() => {
-                        setDietStyle(item);
-                        setActiveModal(null);
-                      }}
-                    >
-                      <Text
-                        style={[styles.optionText, selected && styles.optionTextSelected]}
-                      >
-                        {item}
-                      </Text>
-                      {selected && (
-                        <Ionicons
-                          name="checkmark-circle"
-                          size={20}
-                          color={ritmaTheme.colors.forest}
-                        />
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </>
-            )}
           </View>
-        </TouchableOpacity>
-      </Modal>
+        )}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
   container: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
   },
-
-  // TOP BAR
   topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: ritmaTheme.spacing.lg,
     paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(20, 41, 29, 0.06)',
   },
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
+  },
+  titleBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
   },
-  brandMark: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.forest,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   brandText: {
-    fontSize: 22,
+    fontSize: 19,
     fontWeight: '900',
     color: ritmaTheme.colors.textPrimary,
     letterSpacing: -0.5,
   },
-  profileButton: {
+  onlinePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(217, 248, 116, 0.65)',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: ritmaTheme.radius.pill,
+  },
+  onlineDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: ritmaTheme.colors.forest,
+  },
+  onlineText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: ritmaTheme.colors.forest,
+    letterSpacing: 0.5,
+  },
+  brandSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: ritmaTheme.colors.textSecondary,
+    marginTop: 1,
+  },
+  resetChatBtn: {
     width: 40,
     height: 40,
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
   },
-
-  scrollContent: {
+  chatScrollContent: {
     paddingHorizontal: ritmaTheme.spacing.lg,
-    paddingBottom: 36,
+    paddingTop: 16,
+    paddingBottom: 24,
+    gap: 14,
   },
-
-  // HEADER
-  headerSection: {
-    marginTop: 8,
-    marginBottom: 18,
+  messageWrapper: {
+    width: '100%',
   },
-  overline: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: ritmaTheme.colors.textMuted,
-    letterSpacing: 0.8,
-    marginBottom: 4,
+  bubble: {
+    maxWidth: '88%',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
   },
-  pageTitle: {
-    fontSize: 30,
-    fontWeight: '800',
-    color: ritmaTheme.colors.textPrimary,
-    letterSpacing: -0.6,
-  },
-  pageSubtitle: {
-    fontSize: 14,
-    color: ritmaTheme.colors.textSecondary,
-    marginTop: 2,
-  },
-
-  // HERO CARD VERDE-FLORESTA
-  heroCard: {
+  userBubble: {
+    alignSelf: 'flex-end',
     backgroundColor: ritmaTheme.colors.forest,
-    borderRadius: ritmaTheme.radius.lg,
-    padding: 20,
-    marginBottom: 22,
-    ...ritmaTheme.shadows.forestHero,
+    borderBottomRightRadius: 6,
+    shadowColor: '#132A1E',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    elevation: 3,
   },
-  heroTopRow: {
+  assistantBubble: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(20, 41, 29, 0.08)',
+    borderBottomLeftRadius: 6,
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  aiHeaderRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 14,
+    gap: 6,
+    marginBottom: 8,
   },
-  heroSparkBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+  aiAvatarBadge: {
+    width: 20,
+    height: 20,
+    borderRadius: 7,
     backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  reviewPill: {
-    backgroundColor: ritmaTheme.colors.forestElevated,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: ritmaTheme.radius.pill,
-  },
-  reviewPillText: {
+  aiTagText: {
     fontSize: 10,
     fontWeight: '800',
-    color: ritmaTheme.colors.textOnForestMuted,
-    letterSpacing: 0.6,
-  },
-  heroTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: ritmaTheme.colors.textOnForest,
-    marginBottom: 6,
-  },
-  heroSubtitle: {
-    fontSize: 13,
-    color: ritmaTheme.colors.textOnForestMuted,
-    lineHeight: 19,
+    color: ritmaTheme.colors.forest,
+    letterSpacing: 0.7,
   },
 
-  // PREFERENCES LIST
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
+  // FORMATAÇÃO RICA DE TEXTO DO CHAT
+  formattedTextContainer: {
+    gap: 4,
   },
-  sectionTitle: {
-    fontSize: 17,
+  paragraphSpacer: {
+    height: 6,
+  },
+  bulletRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    paddingLeft: 2,
+    marginVertical: 2,
+  },
+  bulletDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: ritmaTheme.colors.forest,
+    marginTop: 8,
+  },
+  bulletNumber: {
+    fontSize: 14,
     fontWeight: '800',
+    color: ritmaTheme.colors.forest,
+    lineHeight: 22,
+  },
+  userText: {
+    fontSize: 15,
+    fontWeight: '500',
+    color: ritmaTheme.colors.textOnForest,
+    lineHeight: 22,
+    letterSpacing: -0.1,
+  },
+  userTextBold: {
+    fontWeight: '800',
+    color: ritmaTheme.colors.lime,
+  },
+  assistantText: {
+    fontSize: 15,
+    fontWeight: '500',
     color: ritmaTheme.colors.textPrimary,
+    lineHeight: 22,
+    letterSpacing: -0.1,
   },
-  sectionCount: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: ritmaTheme.colors.textMuted,
+  assistantTextBold: {
+    fontWeight: '800',
+    color: ritmaTheme.colors.forest,
   },
-  prefCard: {
+
+  typingBubble: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.md,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    marginBottom: 10,
-    gap: 12,
-    ...ritmaTheme.shadows.card,
+    gap: 10,
+    paddingVertical: 12,
   },
-  prefIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+  typingText: {
+    fontSize: 13,
+    color: ritmaTheme.colors.textSecondary,
+    fontWeight: '700',
+  },
+
+  // CARD DE PLANO PRONTO
+  planCard: {
+    marginTop: 12,
+    backgroundColor: ritmaTheme.colors.forest,
+    borderRadius: 22,
+    padding: 18,
+    overflow: 'hidden',
+    ...ritmaTheme.shadows.forestHero,
+  },
+  planCardHeader: {
+    marginBottom: 14,
+  },
+  planTagPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 4,
+  },
+  planCardOverline: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: ritmaTheme.colors.lime,
+    letterSpacing: 0.8,
+  },
+  planCardTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: ritmaTheme.colors.textOnForest,
+    letterSpacing: -0.4,
+  },
+  planDetailCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderRadius: 14,
+    padding: 10,
+    gap: 10,
+    marginBottom: 8,
+  },
+  planDetailIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    backgroundColor: 'rgba(217, 248, 116, 0.14)',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  prefTextCol: {
+  planDetailText: {
     flex: 1,
-  },
-  prefLabel: {
-    fontSize: 12,
-    color: ritmaTheme.colors.textSecondary,
-    marginBottom: 2,
-  },
-  prefValue: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: ritmaTheme.colors.textPrimary,
-  },
-
-  // NOTES CARD
-  notesCard: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
-    borderRadius: ritmaTheme.radius.md,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    marginTop: 4,
-    marginBottom: 16,
-  },
-  notesTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: ritmaTheme.colors.textPrimary,
-    marginBottom: 6,
-  },
-  notesInput: {
     fontSize: 13,
-    color: ritmaTheme.colors.textPrimary,
-    minHeight: 36,
-    paddingVertical: 2,
+    color: ritmaTheme.colors.textOnForestMuted,
+    lineHeight: 18,
   },
-
-  // BUTTONS
-  primaryLimeBtn: {
+  planDetailStrong: {
+    fontWeight: '800',
+    color: ritmaTheme.colors.textOnForest,
+  },
+  applyPlanBtn: {
+    marginTop: 8,
     backgroundColor: ritmaTheme.colors.lime,
-    borderRadius: ritmaTheme.radius.md,
-    paddingVertical: 16,
-    paddingHorizontal: 20,
+    borderRadius: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  btnDisabled: {
-    opacity: 0.65,
-  },
-  primaryLimeBtnText: {
+  applyPlanBtnText: {
     fontSize: 15,
     fontWeight: '800',
     color: ritmaTheme.colors.textOnLime,
   },
-  footnoteText: {
-    fontSize: 12,
-    color: ritmaTheme.colors.textMuted,
-    textAlign: 'center',
-    marginTop: 12,
-  },
 
-  // =========================================================================
-  // TELA 2: REVISAR SEU PLANO
-  // =========================================================================
-  notAppliedBanner: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
-    borderRadius: ritmaTheme.radius.lg,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.borderStrong,
-    marginBottom: 16,
+  // FOOTER E INPUT
+  activeFooterWrapper: {
+    backgroundColor: 'transparent',
+    paddingBottom: 96,
   },
-  notAppliedOverline: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: ritmaTheme.colors.forest,
-    letterSpacing: 0.8,
-    marginBottom: 4,
+  lockedFooterWrapper: {
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingTop: 8,
+    paddingBottom: 98,
+    backgroundColor: 'transparent',
   },
-  notAppliedTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: ritmaTheme.colors.textPrimary,
-  },
-
-  reviewBlockCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    marginBottom: 14,
-    ...ritmaTheme.shadows.card,
-  },
-  reviewBlockOverline: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: ritmaTheme.colors.textMuted,
-    letterSpacing: 0.8,
-    marginBottom: 6,
-  },
-  reviewBlockTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: ritmaTheme.colors.textPrimary,
-    letterSpacing: -0.4,
-  },
-  reviewBlockSub: {
-    fontSize: 13,
-    color: ritmaTheme.colors.textSecondary,
-    marginTop: 2,
-    marginBottom: 14,
-  },
-  splitPreviewBox: {
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
-    borderRadius: ritmaTheme.radius.md,
+  lockedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: ritmaTheme.colors.forest,
+    borderRadius: 20,
     padding: 14,
-    gap: 6,
+    gap: 12,
   },
-  splitPreviewLine: {
-    fontSize: 13,
-    color: ritmaTheme.colors.textPrimary,
-  },
-  splitPreviewDay: {
-    fontWeight: '800',
-    color: ritmaTheme.colors.forest,
-  },
-
-  editPrefsLink: {
+  lockedIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: ritmaTheme.colors.forestElevated,
+    justifyContent: 'center',
     alignItems: 'center',
-    paddingVertical: 16,
   },
-  editPrefsText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: ritmaTheme.colors.textSecondary,
-  },
-
-  // MODAL
-  modalOverlay: {
+  lockedTextCol: {
     flex: 1,
-    backgroundColor: 'rgba(20, 41, 29, 0.65)',
-    justifyContent: 'flex-end',
   },
-  modalSheet: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderTopLeftRadius: ritmaTheme.radius.xl,
-    borderTopRightRadius: ritmaTheme.radius.xl,
-    padding: 24,
-    paddingBottom: 34,
-  },
-  modalTitle: {
-    fontSize: 18,
+  lockedTitle: {
+    fontSize: 13,
     fontWeight: '800',
-    color: ritmaTheme.colors.textPrimary,
-    marginBottom: 14,
+    color: ritmaTheme.colors.textOnForest,
   },
-  optionRow: {
+  lockedSub: {
+    fontSize: 12,
+    color: ritmaTheme.colors.textOnForestMuted,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  quickChipsContainer: {
+    paddingVertical: 8,
+  },
+  quickChipsScroll: {
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    gap: 8,
+  },
+  quickChip: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 15,
-    borderRadius: ritmaTheme.radius.md,
+    gap: 6,
+    backgroundColor: 'rgba(232, 239, 229, 0.90)',
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    marginBottom: 10,
-    backgroundColor: ritmaTheme.colors.background,
+    borderColor: 'rgba(20, 41, 29, 0.08)',
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: ritmaTheme.radius.pill,
   },
-  optionRowSelected: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
-    borderColor: ritmaTheme.colors.forest,
-  },
-  optionText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: ritmaTheme.colors.textPrimary,
-  },
-  optionTextSelected: {
-    fontWeight: '800',
+  quickChipText: {
+    fontSize: 12,
+    fontWeight: '700',
     color: ritmaTheme.colors.forest,
   },
-  chipsRow: {
+  inputBar: {
     flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: ritmaTheme.spacing.lg,
+    paddingTop: 4,
     gap: 10,
   },
-  chipBtn: {
+  textInput: {
     flex: 1,
-    paddingVertical: 13,
-    borderRadius: ritmaTheme.radius.md,
+    minHeight: 46,
+    maxHeight: 110,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    alignItems: 'center',
-    backgroundColor: ritmaTheme.colors.background,
-  },
-  chipBtnActive: {
-    backgroundColor: ritmaTheme.colors.forest,
-    borderColor: ritmaTheme.colors.forest,
-  },
-  chipText: {
+    borderColor: 'rgba(20, 41, 29, 0.12)',
+    borderRadius: 23,
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 12,
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '500',
     color: ritmaTheme.colors.textPrimary,
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
   },
-  chipTextActive: {
-    color: ritmaTheme.colors.textOnForest,
+  sendBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: ritmaTheme.colors.lime,
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  sendBtnDisabled: {
+    opacity: 0.45,
   },
 });

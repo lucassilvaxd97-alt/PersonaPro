@@ -15,8 +15,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BarChart } from 'react-native-gifted-charts';
 import { useFocusEffect } from '@react-navigation/native';
+import Svg, { Path, Circle, Polygon } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
+import { RitmaAmbientBackground } from '../components/RitmaAmbientBackground';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
@@ -42,11 +44,50 @@ interface ShoppingItem {
   check: boolean;
 }
 
+function getLocalDateKey(date: Date = new Date()): string {
+  const offsetMs = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - offsetMs).toISOString().split('T')[0];
+}
+
+function RitmaHeaderLogo() {
+  return (
+    <Svg width={34} height={34} viewBox="0 0 116 116" fill="none">
+      <Circle cx={58} cy={58} r={52} fill={ritmaTheme.colors.forest} />
+      <Path
+        d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={11}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M46 63C54.5 63 59.5 57.2 63 48.5"
+        stroke={ritmaTheme.colors.lime}
+        strokeWidth={9.5}
+        strokeLinecap="round"
+      />
+      <Circle cx={75} cy={68} r={5.5} fill="#F3F6F1" />
+    </Svg>
+  );
+}
+
+function HeroDiagonalStripes() {
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Svg width="100%" height="100%" viewBox="0 0 340 160" preserveAspectRatio="none">
+        <Polygon points="235,0 265,0 185,160 155,160" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="285,0 315,0 235,160 205,160" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="335,0 365,0 285,160 255,160" fill="rgba(255, 255, 255, 0.03)" />
+      </Svg>
+    </View>
+  );
+}
+
 export default function DietaScreen({ navigation }: any) {
   const [loading, setLoading] = useState(true);
+  const [addingWater, setAddingWater] = useState(false);
   const [abaAtiva, setAbaAtiva] = useState<'Refeicoes' | 'Compras' | 'Resumo'>('Refeicoes');
 
-  // --- ESTADOS DO BANCO NOVO ---
   const [refeicoes, setRefeicoes] = useState<MealItem[]>([]);
   const [metaDiaria, setMetaDiaria] = useState({
     calorias: 2000,
@@ -58,14 +99,28 @@ export default function DietaScreen({ navigation }: any) {
   const [waterTargetMl, setWaterTargetMl] = useState(2000);
   const [listaCompras, setListaCompras] = useState<ShoppingItem[]>([]);
 
-  const fetchDiet = async () => {
+  const fetchDietAndLogs = useCallback(async () => {
     try {
       const {
         data: { user },
       } = await supabase.auth.getUser();
       if (!user) return;
 
-      // 1. Busca o plano alimentar ativo do aluno
+      const todayKey = getLocalDateKey();
+
+      // 1. Busca hidratação registrada hoje
+      const { data: waterRows } = await supabase
+        .from('water_logs')
+        .select('amount_ml')
+        .eq('user_id', user.id)
+        .eq('log_date', todayKey);
+
+      if (waterRows) {
+        const totalWater = waterRows.reduce((sum, row) => sum + (row.amount_ml || 0), 0);
+        setWaterMl(totalWater);
+      }
+
+      // 2. Busca o plano alimentar ativo do aluno
       const { data: activeDiet, error: dietError } = await supabase
         .from('diets')
         .select('id, title, calories_target, protein_g, carbs_g, fats_g, water_ml_target')
@@ -91,15 +146,23 @@ export default function DietaScreen({ navigation }: any) {
       });
       setWaterTargetMl(activeDiet.water_ml_target || 2000);
 
-      // 2. Busca as refeições vinculadas à dieta
-      const { data: mealsData, error: mealsError } = await supabase
-        .from('diet_meals')
-        .select('id, meal_name, time_label, foods, total_calories, order_index')
-        .eq('diet_id', activeDiet.id)
-        .order('order_index', { ascending: true });
+      // 3. Busca as refeições vinculadas à dieta e o check-in de hoje
+      const [{ data: mealsData, error: mealsError }, { data: completedLogs }] = await Promise.all([
+        supabase
+          .from('diet_meals')
+          .select('id, meal_name, time_label, foods, total_calories, order_index')
+          .eq('diet_id', activeDiet.id)
+          .order('order_index', { ascending: true }),
+        supabase
+          .from('meal_logs')
+          .select('diet_meal_id')
+          .eq('user_id', user.id)
+          .eq('log_date', todayKey),
+      ]);
 
       if (mealsError) throw mealsError;
 
+      const completedSet = new Set((completedLogs || []).map((l: any) => l.diet_meal_id));
       const itensMercado = new Set<string>();
 
       const formattedMeals: MealItem[] = (mealsData || []).map((meal: any) => {
@@ -116,47 +179,94 @@ export default function DietaScreen({ navigation }: any) {
           horario: meal.time_label || '',
           totalCalories: meal.total_calories || 0,
           foods: foodsList,
-          feito: false,
+          feito: completedSet.has(meal.id),
           expanded: false,
         };
       });
 
-      setRefeicoes(formattedMeals);
-
-      const autoShopping: ShoppingItem[] = Array.from(itensMercado)
-        .filter(Boolean)
-        .map((item, idx) => ({
-          id: `compra_${idx}`,
-          item,
-          check: false,
+      setRefeicoes(prev => {
+        const expandedMap = new Map(prev.map(m => [m.id, m.expanded]));
+        return formattedMeals.map(m => ({
+          ...m,
+          expanded: expandedMap.get(m.id) ?? false,
         }));
-      setListaCompras(autoShopping);
+      });
+
+      setListaCompras(prev => {
+        const checkedMap = new Map(prev.map(i => [i.item, i.check]));
+        return Array.from(itensMercado)
+          .filter(Boolean)
+          .map((item, idx) => ({
+            id: `compra_${idx}`,
+            item,
+            check: checkedMap.get(item) ?? false,
+          }));
+      });
     } catch (error) {
       console.log('Erro ao carregar dieta:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      fetchDiet();
-    }, [])
+      fetchDietAndLogs();
+    }, [fetchDietAndLogs])
   );
 
-  // --- AÇÕES ---
-  const toggleRefeicao = (id: string) => {
+  // --- AÇÕES PERSISTENTES ---
+  const toggleRefeicao = async (mealId: string) => {
+    const target = refeicoes.find(r => r.id === mealId);
+    if (!target) return;
+
+    const nextDone = !target.feito;
+
     setRefeicoes(prev => {
       const updated = prev.map(item =>
-        item.id === id ? { ...item, feito: !item.feito } : item
+        item.id === mealId ? { ...item, feito: nextDone } : item
       );
       const todasFeitas = updated.length > 0 && updated.every(r => r.feito);
 
-      if (todasFeitas && Platform.OS !== 'web') {
+      if (todasFeitas && nextDone && Platform.OS !== 'web') {
         Alert.alert('Meta do dia concluída!', 'Você registrou todas as refeições de hoje.');
       }
       return updated;
     });
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const todayKey = getLocalDateKey();
+
+      if (nextDone) {
+        const { error } = await supabase.from('meal_logs').upsert(
+          {
+            user_id: user.id,
+            diet_meal_id: mealId,
+            log_date: todayKey,
+          },
+          { onConflict: 'user_id,diet_meal_id,log_date' }
+        );
+        if (error) throw error;
+      } else {
+        const { error } = await supabase
+          .from('meal_logs')
+          .delete()
+          .eq('user_id', user.id)
+          .eq('diet_meal_id', mealId)
+          .eq('log_date', todayKey);
+        if (error) throw error;
+      }
+    } catch (err) {
+      console.log('Erro ao salvar check-in da refeição:', err);
+      setRefeicoes(prev =>
+        prev.map(item => (item.id === mealId ? { ...item, feito: !nextDone } : item))
+      );
+    }
   };
 
   const toggleExpandMeal = (id: string) => {
@@ -171,12 +281,55 @@ export default function DietaScreen({ navigation }: any) {
     );
   };
 
-  const handleAddWater = () => {
-    setWaterMl(prev => Math.min(prev + 250, waterTargetMl + 1500));
+  const handleAddWater = async () => {
+    if (addingWater) return;
+    const incrementMl = 250;
+
+    setAddingWater(true);
+    setWaterMl(prev => prev + incrementMl);
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) throw new Error('Usuário não autenticado');
+
+      const { error } = await supabase.from('water_logs').insert({
+        user_id: user.id,
+        log_date: getLocalDateKey(),
+        amount_ml: incrementMl,
+      });
+
+      if (error) {
+        setWaterMl(prev => Math.max(0, prev - incrementMl));
+      }
+    } finally {
+      setAddingWater(false);
+    }
   };
 
-  const handleResetWater = () => {
+  const handleResetWater = async () => {
+    const previousWater = waterMl;
     setWaterMl(0);
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { error } = await supabase
+        .from('water_logs')
+        .delete()
+        .eq('user_id', user.id)
+        .eq('log_date', getLocalDateKey());
+
+      if (error) {
+        setWaterMl(previousWater);
+      }
+    } catch {
+      setWaterMl(previousWater);
+    }
   };
 
   const mealsDoneCount = refeicoes.filter(r => r.feito).length;
@@ -227,6 +380,7 @@ export default function DietaScreen({ navigation }: any) {
   if (loading) {
     return (
       <View style={styles.loadingBox}>
+        <RitmaAmbientBackground />
         <ActivityIndicator color={ritmaTheme.colors.forest} size="large" />
       </View>
     );
@@ -234,23 +388,22 @@ export default function DietaScreen({ navigation }: any) {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+      <StatusBar barStyle="dark-content" backgroundColor="#F3F6F1" />
+      <RitmaAmbientBackground />
 
       {/* TOP BAR EDITORIAL RITMA. */}
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
-          <View style={styles.brandMark}>
-            <Ionicons name="flash" size={16} color={ritmaTheme.colors.lime} />
-          </View>
+          <RitmaHeaderLogo />
           <Text style={styles.brandText}>ritma.</Text>
         </View>
 
         <TouchableOpacity
           style={styles.profileButton}
           onPress={() => navigation.navigate('Perfil')}
-          activeOpacity={0.8}
+          activeOpacity={0.85}
         >
-          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
+          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.forest} />
         </TouchableOpacity>
       </View>
 
@@ -336,8 +489,9 @@ export default function DietaScreen({ navigation }: any) {
                     </TouchableOpacity>
                   )}
                   <TouchableOpacity
-                    style={styles.btnAddWater}
+                    style={[styles.btnAddWater, addingWater && { opacity: 0.6 }]}
                     onPress={handleAddWater}
+                    disabled={addingWater}
                     activeOpacity={0.85}
                   >
                     <Text style={styles.textAddWater}>+ 250 ml</Text>
@@ -408,7 +562,7 @@ export default function DietaScreen({ navigation }: any) {
                             color={
                               ref.feito
                                 ? ritmaTheme.colors.lime
-                                : ritmaTheme.colors.textPrimary
+                                : ritmaTheme.colors.forest
                             }
                           />
                         </View>
@@ -474,6 +628,13 @@ export default function DietaScreen({ navigation }: any) {
                   onPress={() => navigation.navigate('IA')}
                   activeOpacity={0.88}
                 >
+                  <View style={styles.swapAiIconBox}>
+                    <Ionicons
+                      name="sparkles-outline"
+                      size={20}
+                      color={ritmaTheme.colors.forest}
+                    />
+                  </View>
                   <View style={styles.swapAiTextCol}>
                     <Text style={styles.swapAiTitle}>Trocar uma refeição</Text>
                     <Text style={styles.swapAiSubtitle}>
@@ -548,6 +709,7 @@ export default function DietaScreen({ navigation }: any) {
         {abaAtiva === 'Resumo' && (
           <View>
             <View style={styles.kcalBannerCard}>
+              <HeroDiagonalStripes />
               <Text style={styles.kcalBannerOverline}>META DIÁRIA</Text>
               <Text style={styles.kcalBannerValue}>
                 {metaDiaria.calorias.toLocaleString('pt-BR')} kcal
@@ -609,11 +771,11 @@ export default function DietaScreen({ navigation }: any) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
   },
   loadingBox: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -629,41 +791,36 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  brandMark: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.forest,
-    justifyContent: 'center',
-    alignItems: 'center',
+    gap: 10,
   },
   brandText: {
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '900',
     color: ritmaTheme.colors.textPrimary,
     letterSpacing: -0.5,
   },
   profileButton: {
-    width: 40,
-    height: 40,
+    width: 42,
+    height: 42,
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
   },
 
   content: {
     paddingHorizontal: ritmaTheme.spacing.lg,
-    paddingBottom: 36,
+    paddingBottom: 112,
   },
 
   // HEADER
   headerSection: {
-    marginTop: 8,
+    marginTop: 6,
     marginBottom: 18,
   },
   overline: {
@@ -674,10 +831,10 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   headerTitle: {
-    fontSize: 30,
+    fontSize: 32,
     fontWeight: '800',
     color: ritmaTheme.colors.textPrimary,
-    letterSpacing: -0.6,
+    letterSpacing: -0.7,
   },
   headerSubtitle: {
     fontSize: 14,
@@ -696,9 +853,9 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     alignItems: 'center',
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   tabBtnActive: {
     backgroundColor: ritmaTheme.colors.forest,
@@ -715,13 +872,12 @@ const styles = StyleSheet.create({
 
   // WATER CARD
   waterCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(232, 239, 229, 0.78)',
+    borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     marginBottom: 22,
-    ...ritmaTheme.shadows.card,
   },
   waterTopRow: {
     flexDirection: 'row',
@@ -759,17 +915,17 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
     justifyContent: 'center',
     alignItems: 'center',
   },
   btnAddWater: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: ritmaTheme.radius.pill,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.borderStrong,
+    borderColor: 'rgba(20, 41, 29, 0.08)',
   },
   textAddWater: {
     color: ritmaTheme.colors.forest,
@@ -778,7 +934,7 @@ const styles = StyleSheet.create({
   },
   progressBarBg: {
     height: 6,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(20, 41, 29, 0.1)',
     borderRadius: ritmaTheme.radius.pill,
     overflow: 'hidden',
   },
@@ -808,11 +964,11 @@ const styles = StyleSheet.create({
 
   // EMPTY STATE
   emptyCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
+    borderRadius: 22,
     padding: 24,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     alignItems: 'flex-start',
     ...ritmaTheme.shadows.card,
   },
@@ -840,7 +996,7 @@ const styles = StyleSheet.create({
   emptyCtaBtn: {
     width: '100%',
     backgroundColor: ritmaTheme.colors.lime,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
     paddingVertical: 14,
     paddingHorizontal: 18,
     flexDirection: 'row',
@@ -855,16 +1011,15 @@ const styles = StyleSheet.create({
 
   // MEAL CARDS
   mealCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    borderRadius: 18,
     padding: 14,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    ...ritmaTheme.shadows.card,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   mealCardDone: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
+    backgroundColor: 'rgba(232, 239, 229, 0.88)',
     borderColor: ritmaTheme.colors.borderStrong,
   },
   mealMainRow: {
@@ -883,7 +1038,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(20, 41, 29, 0.06)',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -907,7 +1062,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: ritmaTheme.colors.forest,
-    backgroundColor: ritmaTheme.colors.surfaceTint,
+    backgroundColor: 'rgba(217, 248, 116, 0.45)',
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
@@ -928,7 +1083,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: ritmaTheme.colors.border,
+    borderTopColor: 'rgba(20, 41, 29, 0.08)',
     gap: 8,
   },
   foodRow: {
@@ -956,13 +1111,21 @@ const styles = StyleSheet.create({
   swapAiCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: ritmaTheme.colors.surfaceTint,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(236, 247, 214, 0.88)',
+    borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     marginTop: 8,
     gap: 12,
+  },
+  swapAiIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: ritmaTheme.colors.lime,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   swapAiTextCol: {
     flex: 1,
@@ -975,24 +1138,23 @@ const styles = StyleSheet.create({
   swapAiSubtitle: {
     fontSize: 12,
     color: ritmaTheme.colors.textSecondary,
-    marginTop: 2,
+    marginTop: 1,
   },
 
   // SHOPPING LIST
   shoppingListCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
+    borderRadius: 20,
     paddingHorizontal: 16,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    ...ritmaTheme.shadows.card,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   shopItem: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: ritmaTheme.colors.border,
+    borderBottomColor: 'rgba(20, 41, 29, 0.06)',
     gap: 12,
   },
   shopItemLast: {
@@ -1008,9 +1170,10 @@ const styles = StyleSheet.create({
   // RESUMO / MACROS
   kcalBannerCard: {
     backgroundColor: ritmaTheme.colors.forest,
-    borderRadius: ritmaTheme.radius.lg,
+    borderRadius: 22,
     padding: 20,
     marginBottom: 14,
+    overflow: 'hidden',
     ...ritmaTheme.shadows.forestHero,
   },
   kcalBannerOverline: {
@@ -1020,7 +1183,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
   },
   kcalBannerValue: {
-    fontSize: 30,
+    fontSize: 32,
     fontWeight: '800',
     color: ritmaTheme.colors.lime,
     marginTop: 4,
@@ -1037,13 +1200,12 @@ const styles = StyleSheet.create({
   },
   macroCard: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
     padding: 14,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     alignItems: 'center',
-    ...ritmaTheme.shadows.card,
   },
   macroValue: {
     fontSize: 20,
@@ -1057,12 +1219,11 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   chartCard: {
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
+    borderRadius: 20,
     padding: 20,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    ...ritmaTheme.shadows.card,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   chartTitle: {
     fontSize: 15,

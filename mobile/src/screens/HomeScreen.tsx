@@ -11,9 +11,10 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import Svg, { Path, Circle } from 'react-native-svg';
+import Svg, { Path, Circle, Polygon } from 'react-native-svg';
 import { supabase } from '../services/supabase';
 import { ritmaTheme } from '../theme/ritmaTheme';
+import { RitmaAmbientBackground } from '../components/RitmaAmbientBackground';
 
 interface WeekDayItem {
   key: string;
@@ -38,9 +39,14 @@ const MONTH_LABELS = [
   'DEZEMBRO',
 ];
 
+function getLocalDateKey(date: Date = new Date()): string {
+  const offsetMs = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - offsetMs).toISOString().split('T')[0];
+}
+
 function RitmaHeaderLogo() {
   return (
-    <Svg width={32} height={32} viewBox="0 0 116 116" fill="none">
+    <Svg width={34} height={34} viewBox="0 0 116 116" fill="none">
       <Circle cx={58} cy={58} r={52} fill={ritmaTheme.colors.forest} />
       <Path
         d="M39 76L51.5 44C53.6 38.6 58.6 35 64.4 35H75"
@@ -55,14 +61,27 @@ function RitmaHeaderLogo() {
         strokeWidth={9.5}
         strokeLinecap="round"
       />
-      <Circle cx={75} cy={68} r={5.5} fill={ritmaTheme.colors.background} />
+      <Circle cx={75} cy={68} r={5.5} fill="#F3F6F1" />
     </Svg>
+  );
+}
+
+function HeroDiagonalStripes() {
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Svg width="100%" height="100%" viewBox="0 0 340 220" preserveAspectRatio="none">
+        <Polygon points="235,0 265,0 185,220 155,220" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="285,0 315,0 235,220 205,220" fill="rgba(255, 255, 255, 0.035)" />
+        <Polygon points="335,0 365,0 285,220 255,220" fill="rgba(255, 255, 255, 0.03)" />
+      </Svg>
+    </View>
   );
 }
 
 export default function HomeScreen() {
   const navigation = useNavigation<any>();
   const [loading, setLoading] = useState(true);
+  const [addingWater, setAddingWater] = useState(false);
   const [selectedDayKey, setSelectedDayKey] = useState<string>('');
 
   const [userName, setUserName] = useState('Atleta');
@@ -91,16 +110,15 @@ export default function HomeScreen() {
     waterTargetMl: 2000,
   });
 
-  // Gera os 7 dias da semana atual (Segunda a Domingo)
   const { formattedDateHeader, weekDays, todayKey } = useMemo(() => {
     const now = new Date();
-    const dayOfWeek = now.getDay(); // 0 = Dom, 1 = Seg...
+    const dayOfWeek = now.getDay();
     const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
 
     const monday = new Date(now);
     monday.setDate(now.getDate() + diffToMonday);
 
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = getLocalDateKey(now);
     const header = `${
       WEEK_LABELS[dayOfWeek] === 'SÁB'
         ? 'SÁBADO'
@@ -112,7 +130,7 @@ export default function HomeScreen() {
     const days: WeekDayItem[] = Array.from({ length: 7 }).map((_, idx) => {
       const d = new Date(monday);
       d.setDate(monday.getDate() + idx);
-      const key = d.toISOString().split('T')[0];
+      const key = getLocalDateKey(d);
       return {
         key,
         weekLabel: WEEK_LABELS[d.getDay()],
@@ -124,25 +142,50 @@ export default function HomeScreen() {
     return { formattedDateHeader: header, weekDays: days, todayKey: todayStr };
   }, []);
 
-  const fetchHomeData = async () => {
+  const activeDateKey = selectedDayKey || todayKey;
+
+  const fetchDailyTrackingForDate = useCallback(async (userId: string, dateKey: string) => {
+    const [{ data: waterRows, error: waterError }, { count: doneMealsCount, error: mealLogsError }] =
+      await Promise.all([
+        supabase
+          .from('water_logs')
+          .select('amount_ml')
+          .eq('user_id', userId)
+          .eq('log_date', dateKey),
+        supabase
+          .from('meal_logs')
+          .select('*', { count: 'exact', head: true })
+          .eq('user_id', userId)
+          .eq('log_date', dateKey),
+      ]);
+
+    setNutritionSummary(prev => ({
+      ...prev,
+      waterMl:
+        !waterError && waterRows
+          ? waterRows.reduce((sum, row) => sum + (row.amount_ml || 0), 0)
+          : prev.waterMl,
+      mealsDone: !mealLogsError ? doneMealsCount || 0 : prev.mealsDone,
+    }));
+  }, []);
+
+  const fetchHomeData = useCallback(async () => {
     try {
       const {
         data: { user },
       } = await supabase.auth.getUser();
       if (!user) return;
 
-      // 1. Perfil do aluno
       const { data: profile } = await supabase
         .from('profiles')
         .select('full_name')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
 
       if (profile?.full_name) {
         setUserName(profile.full_name.split(' ')[0]);
       }
 
-      // 2. Treino ativo mais recente
       const { data: workouts } = await supabase
         .from('workouts')
         .select('id, title, focus_muscle, estimated_minutes, generated_by_ai')
@@ -153,7 +196,6 @@ export default function HomeScreen() {
 
       const activeWorkout = workouts?.[0];
 
-      // 3. Verifica se já concluiu treino hoje
       const { data: todayLogs } = await supabase
         .from('workout_logs')
         .select('id')
@@ -189,7 +231,6 @@ export default function HomeScreen() {
         });
       }
 
-      // 4. Meta de água e total de refeições da dieta ativa
       const { data: activeDiet } = await supabase
         .from('diets')
         .select('id, water_ml_target')
@@ -211,25 +252,65 @@ export default function HomeScreen() {
           waterTargetMl: activeDiet.water_ml_target || 2000,
         }));
       }
+
+      await fetchDailyTrackingForDate(user.id, activeDateKey);
     } catch (error) {
       console.log('Erro ao carregar dados da tela Hoje:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeDateKey, fetchDailyTrackingForDate, todayKey]);
 
   useFocusEffect(
     useCallback(() => {
       if (!selectedDayKey) setSelectedDayKey(todayKey);
       fetchHomeData();
-    }, [todayKey])
+    }, [fetchHomeData, selectedDayKey, todayKey])
   );
 
-  const handleAddWater = () => {
+  const handleSelectDay = async (dayKey: string) => {
+    setSelectedDayKey(dayKey);
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (user) {
+      await fetchDailyTrackingForDate(user.id, dayKey);
+    }
+  };
+
+  const handleAddWater = async () => {
+    if (addingWater) return;
+    const incrementMl = 250;
+    const targetDate = activeDateKey;
+
+    setAddingWater(true);
     setNutritionSummary(prev => ({
       ...prev,
-      waterMl: Math.min(prev.waterMl + 250, prev.waterTargetMl + 1000),
+      waterMl: prev.waterMl + incrementMl,
     }));
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) throw new Error('Usuário não autenticado');
+
+      const { error } = await supabase.from('water_logs').insert({
+        user_id: user.id,
+        log_date: targetDate,
+        amount_ml: incrementMl,
+      });
+
+      if (error) {
+        setNutritionSummary(prev => ({
+          ...prev,
+          waterMl: Math.max(0, prev.waterMl - incrementMl),
+        }));
+        console.error('Erro ao salvar água:', error.message);
+      }
+    } finally {
+      setAddingWater(false);
+    }
   };
 
   const handleHeroAction = () => {
@@ -252,6 +333,7 @@ export default function HomeScreen() {
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
+        <RitmaAmbientBackground />
         <ActivityIndicator size="large" color={ritmaTheme.colors.forest} />
       </View>
     );
@@ -259,9 +341,10 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <StatusBar barStyle="dark-content" backgroundColor={ritmaTheme.colors.background} />
+      <StatusBar barStyle="dark-content" backgroundColor="#F3F6F1" />
+      <RitmaAmbientBackground />
 
-      {/* TOP BAR EDITORIAL: LOGO RITMA. + BOTÃO DE PERFIL */}
+      {/* TOP BAR EDITORIAL: LOGO RITMA. + BOTÃO CIRCULAR LIMA DE PERFIL */}
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
           <RitmaHeaderLogo />
@@ -271,9 +354,9 @@ export default function HomeScreen() {
         <TouchableOpacity
           style={styles.profileButton}
           onPress={() => navigation.navigate('Perfil')}
-          activeOpacity={0.8}
+          activeOpacity={0.85}
         >
-          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.textPrimary} />
+          <Ionicons name="person-outline" size={20} color={ritmaTheme.colors.forest} />
         </TouchableOpacity>
       </View>
 
@@ -291,12 +374,12 @@ export default function HomeScreen() {
         {/* CALENDÁRIO SEMANAL */}
         <View style={styles.weekRow}>
           {weekDays.map(item => {
-            const isSelected = (selectedDayKey || todayKey) === item.key;
+            const isSelected = activeDateKey === item.key;
             return (
               <TouchableOpacity
                 key={item.key}
                 style={[styles.dayPill, isSelected && styles.dayPillActive]}
-                onPress={() => setSelectedDayKey(item.key)}
+                onPress={() => handleSelectDay(item.key)}
                 activeOpacity={0.85}
               >
                 <Text style={[styles.dayWeekText, isSelected && styles.dayTextActive]}>
@@ -318,8 +401,10 @@ export default function HomeScreen() {
           })}
         </View>
 
-        {/* HERO CARD VERDE-FLORESTA: TREINO DE HOJE */}
+        {/* HERO CARD VERDE-FLORESTA COM LISTRAS DIAGONAIS */}
         <View style={styles.heroCard}>
+          <HeroDiagonalStripes />
+
           <View style={styles.heroTopRow}>
             <Text style={styles.heroOverline}>
               {todayWorkout.completedToday ? '01 / CONCLUÍDO HOJE' : '01 / TREINO DE HOJE'}
@@ -372,7 +457,7 @@ export default function HomeScreen() {
                 <Ionicons
                   name="restaurant-outline"
                   size={18}
-                  color={ritmaTheme.colors.textPrimary}
+                  color={ritmaTheme.colors.forest}
                 />
               </View>
               <Ionicons
@@ -401,13 +486,14 @@ export default function HomeScreen() {
                 <Ionicons
                   name="water-outline"
                   size={18}
-                  color={ritmaTheme.colors.textPrimary}
+                  color={ritmaTheme.colors.forest}
                 />
               </View>
 
               <TouchableOpacity
-                style={styles.addWaterPill}
+                style={[styles.addWaterPill, addingWater && { opacity: 0.6 }]}
                 onPress={handleAddWater}
+                disabled={addingWater}
                 activeOpacity={0.8}
               >
                 <Text style={styles.addWaterText}>+ 250 ml</Text>
@@ -434,7 +520,7 @@ export default function HomeScreen() {
           activeOpacity={0.88}
         >
           <View style={styles.aiShortcutIcon}>
-            <Ionicons name="sparkles" size={18} color={ritmaTheme.colors.forest} />
+            <Ionicons name="sparkles-outline" size={20} color={ritmaTheme.colors.forest} />
           </View>
           <View style={styles.aiShortcutContent}>
             <Text style={styles.aiShortcutTitle}>Ajustar com IA</Text>
@@ -452,11 +538,11 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
   },
   loadingContainer: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.background,
+    backgroundColor: '#F3F6F1',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -472,33 +558,36 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
   brandText: {
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '900',
     color: ritmaTheme.colors.textPrimary,
     letterSpacing: -0.5,
   },
   profileButton: {
-    width: 40,
-    height: 40,
+    width: 42,
+    height: 42,
     borderRadius: ritmaTheme.radius.pill,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
+    shadowColor: '#14291D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
   },
 
   scrollContent: {
     paddingHorizontal: ritmaTheme.spacing.lg,
-    paddingBottom: 32,
+    paddingBottom: 112,
   },
 
   // GREETING
   greetingSection: {
-    marginTop: 8,
+    marginTop: 6,
     marginBottom: 18,
   },
   dateOverline: {
@@ -509,10 +598,10 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   greetingTitle: {
-    fontSize: 30,
+    fontSize: 32,
     fontWeight: '800',
     color: ritmaTheme.colors.textPrimary,
-    letterSpacing: -0.6,
+    letterSpacing: -0.7,
   },
   greetingSubtitle: {
     fontSize: 14,
@@ -531,10 +620,10 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     paddingVertical: 10,
-    borderRadius: ritmaTheme.radius.md,
-    backgroundColor: ritmaTheme.colors.surface,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   dayPillActive: {
     backgroundColor: ritmaTheme.colors.forest,
@@ -570,9 +659,10 @@ const styles = StyleSheet.create({
   // HERO CARD
   heroCard: {
     backgroundColor: ritmaTheme.colors.forest,
-    borderRadius: ritmaTheme.radius.lg,
+    borderRadius: 22,
     padding: 20,
     marginBottom: 24,
+    overflow: 'hidden',
     ...ritmaTheme.shadows.forestHero,
   },
   heroTopRow: {
@@ -584,11 +674,11 @@ const styles = StyleSheet.create({
   heroOverline: {
     fontSize: 11,
     fontWeight: '700',
-    color: ritmaTheme.colors.textOnForestMuted,
+    color: ritmaTheme.colors.lime,
     letterSpacing: 0.8,
   },
   aiBadge: {
-    backgroundColor: ritmaTheme.colors.forestElevated,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: ritmaTheme.radius.pill,
@@ -600,7 +690,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   heroTitle: {
-    fontSize: 26,
+    fontSize: 28,
     fontWeight: '800',
     color: ritmaTheme.colors.textOnForest,
     letterSpacing: -0.5,
@@ -613,7 +703,7 @@ const styles = StyleSheet.create({
   },
   heroCtaButton: {
     backgroundColor: ritmaTheme.colors.lime,
-    borderRadius: ritmaTheme.radius.md,
+    borderRadius: 16,
     paddingVertical: 14,
     paddingHorizontal: 18,
     flexDirection: 'row',
@@ -637,16 +727,15 @@ const styles = StyleSheet.create({
   widgetsRow: {
     flexDirection: 'row',
     gap: 12,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   metricCard: {
     flex: 1,
-    backgroundColor: ritmaTheme.colors.surface,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(232, 239, 229, 0.78)',
+    borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
-    ...ritmaTheme.shadows.card,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
   },
   metricTopRow: {
     flexDirection: 'row',
@@ -658,12 +747,12 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 10,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(20, 41, 29, 0.06)',
     justifyContent: 'center',
     alignItems: 'center',
   },
   addWaterPill: {
-    backgroundColor: ritmaTheme.colors.surfaceTint,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: ritmaTheme.radius.pill,
@@ -679,14 +768,14 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   metricValue: {
-    fontSize: 20,
+    fontSize: 21,
     fontWeight: '800',
     color: ritmaTheme.colors.textPrimary,
     marginBottom: 12,
   },
   progressTrack: {
     height: 5,
-    backgroundColor: ritmaTheme.colors.surfaceMuted,
+    backgroundColor: 'rgba(20, 41, 29, 0.1)',
     borderRadius: ritmaTheme.radius.pill,
     overflow: 'hidden',
   },
@@ -700,17 +789,17 @@ const styles = StyleSheet.create({
   aiShortcutCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: ritmaTheme.colors.surfaceTint,
-    borderRadius: ritmaTheme.radius.lg,
+    backgroundColor: 'rgba(236, 247, 214, 0.88)',
+    borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: ritmaTheme.colors.border,
+    borderColor: 'rgba(20, 41, 29, 0.06)',
     gap: 12,
   },
   aiShortcutIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+    width: 40,
+    height: 40,
+    borderRadius: 13,
     backgroundColor: ritmaTheme.colors.lime,
     justifyContent: 'center',
     alignItems: 'center',
